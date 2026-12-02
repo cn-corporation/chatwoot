@@ -23,13 +23,26 @@ describe('#mutations', () => {
       };
       mutations[types.default.CLEAR_CONVERSATION_PAGE](state);
       expect(state).toEqual({
-        currentPage: { me: 0, unassigned: 0, all: 0, appliedFilters: 0 },
+        currentPage: {
+          me: 0,
+          unassigned: 0,
+          all: 0,
+          pending: 0,
+          stand_by: 0,
+          resolved: 0,
+          appliedFilters: 0,
+        },
         hasEndReached: {
           me: false,
           unassigned: false,
           all: false,
+          pending: false,
+          stand_by: false,
+          resolved: false,
           appliedFilters: false,
         },
+        loadError: {},
+        generation: 1,
       });
     });
   });

@@ -146,7 +146,9 @@ describe('ReconnectService', () => {
         page: null,
         updatedWithin: 115,
       });
-      expect(storeMock.dispatch).toHaveBeenCalledWith('fetchAllConversations');
+      expect(storeMock.dispatch).toHaveBeenCalledWith('fetchAllConversations', {
+        retry: true,
+      });
     });
 
     it('should dispatch updateChatListFilters and reset updatedWithin', async () => {
@@ -164,7 +166,7 @@ describe('ReconnectService', () => {
       await reconnectService.fetchFilteredOrSavedConversations(payload);
       expect(storeMock.dispatch).toHaveBeenCalledWith(
         'fetchFilteredConversations',
-        { queryData: payload, page: 1 }
+        { queryData: payload, page: 1, retry: true }
       );
     });
   });

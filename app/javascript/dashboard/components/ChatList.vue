@@ -33,6 +33,7 @@ import ConversationBulkActions from './widgets/conversation/conversationBulkActi
 import IntersectionObserver from './IntersectionObserver.vue';
 import TeleportWithDirection from 'dashboard/components-next/TeleportWithDirection.vue';
 import Spinner from 'dashboard/components-next/spinner/Spinner.vue';
+import NextButton from 'dashboard/components-next/button/Button.vue';
 import NoteTaskModal from './widgets/conversation/NoteTaskModal.vue';
 import ConversationCloseTopicsModal from './ConversationCloseTopicsModal.vue';
 
@@ -403,6 +404,17 @@ const conversationFilters = computed(() => {
   };
 });
 
+const loadErrorFilterKey = computed(() => {
+  if (hasAppliedFiltersOrActiveFolders.value) {
+    return 'appliedFilters';
+  }
+  return conversationFilters.value.assigneeType;
+});
+const hasLoadError = useFunctionGetter(
+  'conversationPage/hasLoadError',
+  loadErrorFilterKey
+);
+
 const activeTeam = computed(() => {
   if (props.teamId) {
     return getTeamFn.value(props.teamId);
@@ -538,13 +550,14 @@ function emitConversationLoaded() {
   // });
 }
 
-function fetchFilteredConversations(payload) {
+function fetchFilteredConversations(payload, retry = false) {
   payload = useSnakeCase(payload);
   let page = currentFiltersPage.value + 1;
   const promise = store
     .dispatch('fetchFilteredConversations', {
       queryData: filterQueryGenerator(payload),
       page,
+      retry,
     })
     .then(emitConversationLoaded);
 
@@ -552,13 +565,14 @@ function fetchFilteredConversations(payload) {
   return promise;
 }
 
-function fetchSavedFilteredConversations(payload) {
+function fetchSavedFilteredConversations(payload, retry = false) {
   payload = useSnakeCase(payload);
   let page = currentFiltersPage.value + 1;
   return store
     .dispatch('fetchFilteredConversations', {
       queryData: payload,
       page,
+      retry,
     })
     .then(emitConversationLoaded);
 }
@@ -712,9 +726,11 @@ function onToggleAdvanceFiltersModal() {
   showAdvancedFilters.value = true;
 }
 
-function fetchConversations() {
+function fetchConversations(retry = false) {
   store.dispatch('updateChatListFilters', conversationFilters.value);
-  return store.dispatch('fetchAllConversations').then(emitConversationLoaded);
+  return store
+    .dispatch('fetchAllConversations', { retry })
+    .then(emitConversationLoaded);
 }
 
 function resetAndFetchData() {
@@ -734,12 +750,12 @@ function resetAndFetchData() {
   store.dispatch('conversationStats/get', conversationFilters.value);
 }
 
-function loadMoreConversations() {
-  // Guard against multiple simultaneous requests
+function loadMoreConversations(retry = false) {
   if (
     hasCurrentPageEndReached.value ||
     chatListLoading.value ||
-    isLoadingMore.value
+    isLoadingMore.value ||
+    (hasLoadError.value && !retry)
   ) {
     return;
   }
@@ -748,11 +764,14 @@ function loadMoreConversations() {
 
   let loadPromise;
   if (!hasAppliedFiltersOrActiveFolders.value) {
-    loadPromise = fetchConversations();
+    loadPromise = fetchConversations(retry);
   } else if (hasActiveFolders.value) {
-    loadPromise = fetchSavedFilteredConversations(activeFolder.value.query);
+    loadPromise = fetchSavedFilteredConversations(
+      activeFolder.value.query,
+      retry
+    );
   } else if (hasAppliedFilters.value) {
-    loadPromise = fetchFilteredConversations(appliedFilters.value);
+    loadPromise = fetchFilteredConversations(appliedFilters.value, retry);
   }
 
   // Ensure flag is cleared even if request fails
@@ -950,12 +969,12 @@ function toggleSelectAll(check) {
 let fetchStatsTimer = null;
 useEmitter('fetch_conversation_stats', () => {
   if (hasAppliedFiltersOrActiveFolders.value) return;
+  store.dispatch('conversationStats/get', conversationFilters.value);
   if (fetchStatsTimer) clearTimeout(fetchStatsTimer);
   fetchStatsTimer = setTimeout(() => {
-    if (!hasCurrentPageEndReached.value) {
+    if (!hasCurrentPageEndReached.value && !hasLoadError.value) {
       fetchConversations();
     }
-    store.dispatch('conversationStats/get', conversationFilters.value);
   }, 2000);
 });
 
@@ -1137,7 +1156,7 @@ watch(chatLists, () => {
     />
 
     <p
-      v-if="!chatListLoading && !conversationList.length"
+      v-if="!chatListLoading && !conversationList.length && !hasLoadError"
       class="flex items-center justify-center p-4 overflow-auto"
     >
       {{ $t('CHAT_LIST.LIST.404') }}
@@ -1202,6 +1221,21 @@ watch(chatLists, () => {
         <template #after>
           <div v-if="chatListLoading" class="flex justify-center my-4">
             <Spinner class="text-n-brand" />
+          </div>
+          <div
+            v-else-if="hasLoadError"
+            class="flex flex-col items-center gap-2 p-4 text-center"
+          >
+            <p class="mb-0 text-sm text-n-slate-11">
+              {{ $t('CHAT_LIST.LOAD_ERROR') }}
+            </p>
+            <NextButton
+              sm
+              faded
+              slate
+              :label="$t('CHAT_LIST.RETRY')"
+              @click="loadMoreConversations(true)"
+            />
           </div>
           <p
             v-else-if="showEndOfListMessage"

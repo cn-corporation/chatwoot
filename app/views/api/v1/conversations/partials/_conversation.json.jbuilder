@@ -58,6 +58,7 @@ json.unread_count conversation.unread_incoming_messages.count
 json.unread_count_full conversation.unread_incoming_messages_count
 json.last_non_activity_message conversation.messages.where(account_id: conversation.account_id).non_activity_messages
                                                    .where.not("content_attributes->>'bot_system_message' = 'true'")
+                                                   .where("json_typeof(messages.content_attributes) = 'object'")
                                                    .first.try(:push_event_data)
 json.last_activity_at conversation.last_activity_at.to_i
 json.priority conversation.priority

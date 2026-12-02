@@ -2,6 +2,7 @@ import types from '../../../mutation-types';
 
 export const setPageFilter = ({ dispatch, filter, page, markEndReached }) => {
   dispatch('conversationPage/setCurrentPage', { filter, page }, { root: true });
+  dispatch('conversationPage/clearLoadError', { filter }, { root: true });
   if (markEndReached) {
     dispatch('conversationPage/setEndReached', { filter }, { root: true });
   }

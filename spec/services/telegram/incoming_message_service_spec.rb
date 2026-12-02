@@ -185,6 +185,21 @@ describe Telegram::IncomingMessageService do
         expect(Contact.all.first.name).to eq('Sojan Jose')
         expect(telegram_channel.inbox.messages.first.attachments.first.file_type).to eq('image')
       end
+
+      it 'stores the file_unique_id of the largest photo in content_attributes' do
+        allow(telegram_channel.inbox.channel).to receive(:get_telegram_file_path).and_return('https://chatwoot-assets.local/sample.png')
+        params = {
+          'update_id' => 2_342_342_344_242,
+          'message' => {
+            'photo' => [
+              { 'file_id' => 'small', 'file_unique_id' => 'unique-small', 'width' => 90, 'height' => 67 },
+              { 'file_id' => 'big', 'file_unique_id' => 'unique-big', 'width' => 900, 'height' => 670 }
+            ]
+          }.merge(message_params)
+        }.with_indifferent_access
+        described_class.new(inbox: telegram_channel.inbox, params: params).perform
+        expect(telegram_channel.inbox.messages.first.content_attributes['telegram_file_unique_id']).to eq('unique-big')
+      end
     end
 
     context 'when valid sticker attachment params' do

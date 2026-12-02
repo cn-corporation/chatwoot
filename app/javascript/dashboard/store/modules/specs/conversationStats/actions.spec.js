@@ -1,20 +1,15 @@
 import axios from 'axios';
-import { actions } from '../../conversationStats';
+import { actions, resetMetaScheduler } from '../../conversationStats';
 import * as types from '../../../mutation-types';
 
 const commit = vi.fn();
 global.axios = axios;
 vi.mock('axios');
 
-vi.mock('@chatwoot/utils', () => ({
-  debounce: vi.fn(fn => {
-    return fn;
-  }),
-}));
-
 describe('#actions', () => {
   beforeEach(() => {
     vi.useFakeTimers(); // Set up fake timers
+    resetMetaScheduler();
     commit.mockClear();
   });
 

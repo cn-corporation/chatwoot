@@ -18,6 +18,8 @@ const state = {
     stand_by: false,
     resolved: false,
   },
+  loadError: {},
+  generation: 0,
 };
 
 export const getters = {
@@ -30,6 +32,10 @@ export const getters = {
   getCurrentPage: $state => {
     return $state.currentPage;
   },
+  getGeneration: $state => $state.generation,
+  hasLoadError: $state => filter => {
+    return Boolean($state.loadError?.[filter]);
+  },
 };
 
 export const actions = {
@@ -38,6 +44,13 @@ export const actions = {
   },
   setEndReached({ commit }, { filter }) {
     commit(types.default.SET_CONVERSATION_END_REACHED, { filter });
+  },
+  setLoadError({ commit, state: $state }, { filter, generation }) {
+    if (generation !== undefined && generation !== $state.generation) return;
+    commit(types.default.SET_CONVERSATION_LOAD_ERROR, { filter });
+  },
+  clearLoadError({ commit }, { filter }) {
+    commit(types.default.CLEAR_CONVERSATION_LOAD_ERROR, { filter });
   },
   reset({ commit }) {
     commit(types.default.CLEAR_CONVERSATION_PAGE);
@@ -64,7 +77,17 @@ export const mutations = {
       [filter]: true,
     };
   },
+  [types.default.SET_CONVERSATION_LOAD_ERROR]: ($state, { filter }) => {
+    $state.loadError = { ...$state.loadError, [filter]: true };
+  },
+  [types.default.CLEAR_CONVERSATION_LOAD_ERROR]: ($state, { filter }) => {
+    if (!$state.loadError?.[filter]) return;
+    $state.loadError = { ...$state.loadError, [filter]: false };
+  },
   [types.default.CLEAR_CONVERSATION_PAGE]: $state => {
+    $state.loadError = {};
+    $state.generation = ($state.generation || 0) + 1;
+
     $state.currentPage = {
       me: 0,
       unassigned: 0,

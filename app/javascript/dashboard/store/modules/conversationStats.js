@@ -1,6 +1,5 @@
 import types from '../mutation-types';
 import ConversationApi from '../../api/inbox/conversation';
-import { debounce } from '@chatwoot/utils';
 
 const state = {
   mineCount: 0,
@@ -15,37 +14,52 @@ export const getters = {
   getStats: $state => $state,
 };
 
-// Create a debounced version of the actual API call function
-const fetchMetaData = async (commit, params) => {
-  try {
-    const response = await ConversationApi.meta(params);
-    const {
-      data: { meta },
-    } = response;
-    commit(types.SET_CONV_TAB_META, meta);
-  } catch (error) {
-    // ignore
-  }
+const META_MIN_INTERVAL_MS = 3000;
+
+let metaTimer = null;
+let metaInFlight = false;
+let metaLastStartedAt = 0;
+let metaPending = null;
+
+/**
+ * Coalesces meta refreshes. Any number of calls collapse into one trailing
+ * request carrying the latest params, started at most once per 3 s regardless
+ * of account size and never while a previous request is in flight. A pending
+ * refresh is not postponed by newer calls, so counters are at most 3 s stale.
+ */
+const scheduleMetaFetch = () => {
+  if (metaTimer) return;
+  const wait = Math.max(
+    0,
+    metaLastStartedAt + META_MIN_INTERVAL_MS - Date.now()
+  );
+  metaTimer = setTimeout(async () => {
+    metaTimer = null;
+    const { commit, params } = metaPending;
+    metaPending = null;
+    metaInFlight = true;
+    metaLastStartedAt = Date.now();
+    await Promise.resolve()
+      .then(() => ConversationApi.meta(params))
+      .then(response => commit(types.SET_CONV_TAB_META, response.data.meta))
+      .catch(() => null);
+    metaInFlight = false;
+    if (metaPending) scheduleMetaFetch();
+  }, wait);
 };
 
-const debouncedFetchMetaData = debounce(fetchMetaData, 500, false, 1500);
-const longDebouncedFetchMetaData = debounce(fetchMetaData, 5000, false, 10000);
-const superLongDebouncedFetchMetaData = debounce(
-  fetchMetaData,
-  10000,
-  false,
-  20000
-);
+export const resetMetaScheduler = () => {
+  if (metaTimer) clearTimeout(metaTimer);
+  metaTimer = null;
+  metaInFlight = false;
+  metaLastStartedAt = 0;
+  metaPending = null;
+};
 
 export const actions = {
-  get: async ({ commit, state: $state }, params) => {
-    if ($state.allCount > 5000) {
-      superLongDebouncedFetchMetaData(commit, params);
-    } else if ($state.allCount > 100) {
-      longDebouncedFetchMetaData(commit, params);
-    } else {
-      debouncedFetchMetaData(commit, params);
-    }
+  get: async ({ commit }, params) => {
+    metaPending = { commit, params };
+    if (!metaInFlight) scheduleMetaFetch();
   },
   set({ commit }, meta) {
     commit(types.SET_CONV_TAB_META, meta);

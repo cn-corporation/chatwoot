@@ -38,22 +38,29 @@ const actions = {
     }
   },
 
-  fetchAllConversations: async ({ commit, state, dispatch }) => {
+  fetchAllConversations: async (
+    { commit, state, dispatch, rootGetters },
+    { retry = false } = {}
+  ) => {
+    const params = state.conversationFilters;
+    const filter = params.assigneeType;
+    if (!retry && rootGetters?.['conversationPage/hasLoadError'](filter)) {
+      return;
+    }
+    const generation = rootGetters?.['conversationPage/getGeneration'];
     commit(types.SET_LIST_LOADING_STATUS);
     try {
-      const params = state.conversationFilters;
       const {
         data: { data },
       } = await ConversationApi.get(params);
-      buildConversationList(
-        { commit, dispatch },
-        params,
-        data,
-        params.assigneeType
-      );
+      buildConversationList({ commit, dispatch }, params, data, filter);
     } catch (error) {
       commit(types.CLEAR_LIST_LOADING_STATUS);
-      // Handle error
+      dispatch(
+        'conversationPage/setLoadError',
+        { filter, generation },
+        { root: true }
+      );
     }
   },
 
@@ -89,19 +96,29 @@ const actions = {
     commit(types.UPDATE_CONVERSATIONS_FOR_COUNTS, filteredCounts);
   },
 
-  fetchFilteredConversations: async ({ commit, dispatch }, params) => {
+  fetchFilteredConversations: async (
+    { commit, dispatch, rootGetters },
+    params
+  ) => {
+    const filter = 'appliedFilters';
+    if (
+      !params.retry &&
+      rootGetters?.['conversationPage/hasLoadError'](filter)
+    ) {
+      return;
+    }
+    const generation = rootGetters?.['conversationPage/getGeneration'];
     commit(types.SET_LIST_LOADING_STATUS);
     try {
       const { data } = await ConversationApi.filter(params);
-      buildConversationList(
-        { commit, dispatch },
-        params,
-        data,
-        'appliedFilters'
-      );
+      buildConversationList({ commit, dispatch }, params, data, filter);
     } catch (error) {
       commit(types.CLEAR_LIST_LOADING_STATUS);
-      // Handle error
+      dispatch(
+        'conversationPage/setLoadError',
+        { filter, generation },
+        { root: true }
+      );
     }
   },
 
