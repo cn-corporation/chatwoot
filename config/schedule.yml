@@ -60,3 +60,8 @@ periodic_assignment_job:
   cron: '*/30 * * * *'
   class: 'AutoAssignment::PeriodicAssignmentJob'
   queue: scheduled_jobs
+
+event_log_prune_job:
+  cron: '*/5 * * * *'
+  class: 'EventLog::PruneJob'
+  queue: scheduled_jobs

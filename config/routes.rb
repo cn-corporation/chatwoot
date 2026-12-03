@@ -255,6 +255,7 @@ Rails.application.routes.draw do
             end
           end
           resource :notification_settings, only: [:show, :update]
+          resource :presence, only: [:show, :create]
 
           resources :teams do
             resources :team_members, only: [:index, :create] do
@@ -499,6 +500,8 @@ Rails.application.routes.draw do
               delete :destroy
             end
           end
+          resources :events, only: [:index], controller: 'account_events'
+          resources :agents, only: [:index], controller: 'account_agents'
         end
       end
     end

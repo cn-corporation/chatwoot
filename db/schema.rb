@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[7.1].define(version: 2026_12_02_130000) do
+ActiveRecord::Schema[7.1].define(version: 2026_12_03_102000) do
   # These extensions should be enabled to support this database
   enable_extension "pg_stat_statements"
   enable_extension "pg_trgm"
@@ -776,6 +776,28 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_02_130000) do
     t.index ["account_id"], name: "index_custom_roles_on_account_id"
   end
 
+  create_table "cw_event_prune_marks", primary_key: "account_id", id: :bigint, default: nil, force: :cascade do |t|
+    t.bigint "txid", null: false
+    t.bigint "event_id", null: false
+    t.datetime "updated_at", null: false
+  end
+
+  create_table "cw_events", force: :cascade do |t|
+    t.bigint "txid", default: -> { "((pg_current_xact_id())::text)::bigint" }, null: false
+    t.bigint "account_id", null: false
+    t.string "kind", null: false
+    t.string "op", limit: 1, null: false
+    t.bigint "record_id"
+    t.bigint "conversation_id"
+    t.integer "conversation_display_id"
+    t.bigint "inbox_id"
+    t.bigint "user_id"
+    t.string "changed_columns", array: true
+    t.datetime "created_at", default: -> { "now()" }, null: false
+    t.index ["account_id", "txid", "id"], name: "index_cw_events_on_account_id_and_txid_and_id"
+    t.index ["created_at", "id"], name: "index_cw_events_on_created_at_and_id"
+  end
+
   create_table "dashboard_apps", force: :cascade do |t|
     t.string "title", null: false
     t.jsonb "content", default: []
@@ -1332,6 +1354,310 @@ ActiveRecord::Schema[7.1].define(version: 2026_12_02_130000) do
       before(:insert).
       for_each(:row) do
     "NEW.display_id := nextval('camp_dpid_seq_' || NEW.account_id);"
+  end
+
+  create_trigger("cw_events_conversations_tr", :compatibility => 1).
+      on("conversations").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r conversations; old_row jsonb; changed_cols varchar[];") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  old_row := to_jsonb(OLD);
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM old_row -> n.key;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, changed_columns)
+VALUES (r.account_id, 'conversation', left(TG_OP, 1), r.id, r.id, r.display_id, r.inbox_id, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_messages_tr", :compatibility => 1).
+      on("messages").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r messages; display_id_value integer;") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+SELECT display_id INTO display_id_value FROM conversations WHERE id = r.conversation_id;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, changed_columns)
+VALUES (r.account_id, 'message', left(TG_OP, 1), r.id, r.conversation_id, display_id_value, r.inbox_id, NULL);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_attachments_tr", :compatibility => 1).
+      on("attachments").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r attachments; changed_cols varchar[]; conv_id bigint; display_id_value integer; conv_inbox_id bigint;") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+SELECT m.conversation_id, c.display_id, m.inbox_id INTO conv_id, display_id_value, conv_inbox_id
+FROM messages m LEFT JOIN conversations c ON c.id = m.conversation_id
+WHERE m.id = r.message_id;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, changed_columns)
+VALUES (r.account_id, 'attachment', left(TG_OP, 1), r.id, conv_id, display_id_value, conv_inbox_id, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_participants_tr", :compatibility => 1).
+      on("conversation_participants").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r conversation_participants; changed_cols varchar[]; display_id_value integer; inbox_id_value bigint;") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+SELECT display_id, inbox_id INTO display_id_value, inbox_id_value FROM conversations WHERE id = r.conversation_id;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, user_id, changed_columns)
+VALUES (r.account_id, 'participant', left(TG_OP, 1), r.id, r.conversation_id, display_id_value, inbox_id_value, r.user_id, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_labels_tr", :compatibility => 1).
+      on("taggings").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r taggings; changed_cols varchar[]; account_id_value bigint; display_id_value integer; inbox_id_value bigint;") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+IF r.taggable_type IS DISTINCT FROM 'Conversation' THEN
+  RETURN NULL;
+END IF;
+SELECT account_id, display_id, inbox_id INTO account_id_value, display_id_value, inbox_id_value
+FROM conversations WHERE id = r.taggable_id;
+IF account_id_value IS NULL THEN
+  RETURN NULL;
+END IF;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, user_id, changed_columns)
+VALUES (account_id_value, 'label', left(TG_OP, 1), r.id, r.taggable_id, display_id_value, inbox_id_value, NULL, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_contacts_tr", :compatibility => 1).
+      on("contacts").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r contacts; changed_cols varchar[];") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, user_id, changed_columns)
+VALUES (r.account_id, 'contact', left(TG_OP, 1), r.id, NULL, NULL, NULL, NULL, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_notifications_tr", :compatibility => 1).
+      on("notifications").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r notifications; changed_cols varchar[];") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, user_id, changed_columns)
+VALUES (r.account_id, 'notification', left(TG_OP, 1), r.id, NULL, NULL, NULL, r.user_id, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_account_users_tr", :compatibility => 1).
+      on("account_users").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r account_users; changed_cols varchar[];") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+IF r.account_id IS NULL THEN
+  RETURN NULL;
+END IF;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, user_id, changed_columns)
+VALUES (r.account_id, 'account_user', left(TG_OP, 1), r.id, NULL, NULL, NULL, r.user_id, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_inbox_members_tr", :compatibility => 1).
+      on("inbox_members").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r inbox_members; changed_cols varchar[]; account_id_value bigint;") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+SELECT account_id INTO account_id_value FROM inboxes WHERE id = r.inbox_id;
+IF account_id_value IS NULL THEN
+  RETURN NULL;
+END IF;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, user_id, changed_columns)
+VALUES (account_id_value, 'inbox_member', left(TG_OP, 1), r.id, NULL, NULL, r.inbox_id, r.user_id, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_team_members_tr", :compatibility => 1).
+      on("team_members").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r team_members; changed_cols varchar[]; account_id_value bigint;") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+SELECT account_id INTO account_id_value FROM teams WHERE id = r.team_id;
+IF account_id_value IS NULL THEN
+  RETURN NULL;
+END IF;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, user_id, changed_columns)
+VALUES (account_id_value, 'team_member', left(TG_OP, 1), r.id, NULL, NULL, NULL, r.user_id, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_retention_sessions_tr", :compatibility => 1).
+      on("retention_sessions").
+      after(:insert, :update, :delete).
+      for_each(:row).
+      declare("r retention_sessions; changed_cols varchar[]; display_id_value integer; inbox_id_value bigint;") do
+    <<-SQL_ACTIONS
+IF TG_OP = 'DELETE' THEN
+  r := OLD;
+ELSE
+  r := NEW;
+END IF;
+IF TG_OP = 'UPDATE' THEN
+  SELECT array_agg(n.key ORDER BY n.key) INTO changed_cols
+  FROM jsonb_each(to_jsonb(NEW)) n
+  LEFT JOIN jsonb_each(to_jsonb(OLD)) o ON o.key = n.key
+  WHERE n.key <> 'updated_at' AND n.value IS DISTINCT FROM o.value;
+  IF changed_cols IS NULL THEN
+    RETURN NULL;
+  END IF;
+END IF;
+SELECT display_id, inbox_id INTO display_id_value, inbox_id_value FROM conversations WHERE id = r.conversation_id;
+INSERT INTO cw_events (account_id, kind, op, record_id, conversation_id, conversation_display_id, inbox_id, user_id, changed_columns)
+VALUES (r.account_id, 'retention_session', left(TG_OP, 1), r.id, r.conversation_id, display_id_value, inbox_id_value, NULL, changed_cols);
+    SQL_ACTIONS
+  end
+
+  create_trigger("cw_events_agent_tokens_tr", :compatibility => 1).
+      on("access_tokens").
+      after(:update).
+      for_each(:row).
+      where("NEW.owner_type = 'User' AND OLD.token IS DISTINCT FROM NEW.token") do
+    <<-SQL_ACTIONS
+INSERT INTO cw_events (account_id, kind, op, record_id, user_id, changed_columns)
+SELECT au.account_id, 'agent_token_revoked', 'U', NEW.id, NEW.owner_id, ARRAY['token']::varchar[]
+FROM account_users au
+WHERE au.user_id = NEW.owner_id AND au.account_id IS NOT NULL;
+    SQL_ACTIONS
   end
 
 end
