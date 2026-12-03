@@ -37,6 +37,7 @@
 #  index_messages_on_conversation_account_type_created  (conversation_id,account_id,message_type,created_at)
 #  index_messages_on_conversation_id                    (conversation_id)
 #  index_messages_on_conversation_id_and_created_at     (conversation_id,created_at)
+#  index_messages_on_conversation_id_and_id             (conversation_id,id)
 #  index_messages_on_created_at                         (created_at)
 #  index_messages_on_inbox_id                           (inbox_id)
 #  index_messages_on_retention_session_id               (retention_session_id)

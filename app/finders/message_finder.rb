@@ -10,10 +10,13 @@ class MessageFinder
 
   private
 
+  # The conversation's messages up to the workflow epoch the conversation was loaded with. A message's epoch never exceeds its
+  # conversation's current one, so this only leaves out messages written after a retention session started or ended since the
+  # conversation was read.
   def conversation_messages
-    scope = @conversation.messages
+    scope = @conversation.messages.where(workflow_epoch: ..@conversation.workflow_epoch)
     scope = scope.support if @params[:support_only].present?
-    scope.includes(:attachments, :sender, sender: { avatar_attachment: [:blob] })
+    scope.includes(attachments: [{ file_attachment: :blob }, { message: :inbox }], sender: [:account_users, { avatar_attachment: :blob }])
   end
 
   def messages
