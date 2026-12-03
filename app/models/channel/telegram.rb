@@ -175,15 +175,20 @@ class Channel::Telegram < ApplicationRecord
     self.bot_name = response.parsed_response['result']['username']
   end
 
+  # Points the bot's webhook at this installation. setWebhook replaces an existing webhook in one call, so the bot is
+  # never left without one: deleting it first and then failing to set it (e.g. on Telegram's rate limit) stopped
+  # all incoming messages for that bot.
   def setup_telegram_webhook
-    HTTParty.post("#{telegram_api_url}/deleteWebhook")
     response = HTTParty.post("#{telegram_api_url}/setWebhook",
                              body: {
                                url: "#{ENV.fetch('FRONTEND_URL', nil)}/webhooks/telegram/#{bot_token}",
                                allowed_updates: %w[message edited_message callback_query
                                                    business_message edited_business_message business_connection].to_json
                              })
-    errors.add(:bot_token, 'error setting up the webook') unless response.success?
+    return if response.success?
+
+    Rails.logger.error("[Telegram] setWebhook failed for channel##{id}: #{response.parsed_response}")
+    errors.add(:bot_token, 'error setting up the webook')
   end
 
   def send_message(message)
