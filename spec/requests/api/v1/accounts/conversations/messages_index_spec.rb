@@ -117,16 +117,18 @@ RSpec.describe 'Conversation messages index', type: :request do
     expect(response).to have_http_status(:conflict)
   end
 
-  it 'reads the index without locking the conversation row while other conversation actions still lock it' do
+  it 'reads the index without locking the conversation row while requests that change the conversation still lock it' do
     ids = { account_id: account.id, conversation_id: conversation.display_id }
     headers
     index_statements = executed_statements { get_messages }
     recent_statements = executed_statements { get recent_api_v1_account_conversation_messages_url(**ids), headers: headers }
-    labels_statements = executed_statements { get api_v1_account_conversation_labels_url(**ids), headers: headers }
+    last_seen_statements = executed_statements do
+      post update_last_seen_api_v1_account_conversation_url(account_id: account.id, id: conversation.display_id), headers: headers
+    end
 
     expect(index_statements.grep(/FOR UPDATE/)).to be_empty
-    expect(recent_statements.grep(/FOR UPDATE/).size).to eq(1)
-    expect(labels_statements.grep(/FOR UPDATE/).size).to eq(1)
+    expect(recent_statements.grep(/FOR UPDATE/)).to be_empty
+    expect(last_seen_statements.grep(/FOR UPDATE/).size).to eq(1)
   end
 
   it 'returns every message of a conversation that went through a retention session' do

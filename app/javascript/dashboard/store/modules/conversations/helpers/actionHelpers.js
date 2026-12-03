@@ -1,4 +1,5 @@
 import types from '../../../mutation-types';
+import { getConversationListKey } from '../helpers';
 
 export const setPageFilter = ({ dispatch, filter, page, markEndReached }) => {
   dispatch('conversationPage/setCurrentPage', { filter, page }, { root: true });
@@ -39,17 +40,32 @@ export const isOnFoldersView = ({ route: { name: routeName } }) => {
   return FOLDER_ROUTES.includes(routeName);
 };
 
+/**
+ * Stores a page of the conversation list. The first page replaces the rows of
+ * its list (only the rows matched by `replaceScope` when one is given) and
+ * records when the list was last refreshed, later pages are merged. A request
+ * without a page (the reconnect delta sync) only merges and leaves the paging
+ * state untouched.
+ *
+ * @param {Object} context - commit and dispatch
+ * @param {Object} requestPayload - the request params, `page` included
+ * @param {Object} responseData - { payload, meta } from the API
+ * @param {string} filterType - paging key of the list
+ * @param {Function} [replaceScope] - conversation => boolean, see getConversationListScope
+ */
 export const buildConversationList = (
   context,
   requestPayload,
   responseData,
-  filterType
+  filterType,
+  replaceScope
 ) => {
   const { payload: conversationList, meta: metaData } = responseData;
   const isFirstPage = requestPayload.page === 1;
   context.commit(types.SET_ALL_CONVERSATION, {
     conversations: conversationList,
     replace: isFirstPage,
+    replaceScope,
   });
   context.dispatch('conversationStats/set', metaData);
   context.dispatch(
@@ -58,6 +74,21 @@ export const buildConversationList = (
   );
   context.commit(types.CLEAR_LIST_LOADING_STATUS);
   setContacts(context.commit, conversationList);
+  if (!requestPayload.page) {
+    context.dispatch(
+      'conversationPage/clearLoadError',
+      { filter: filterType },
+      { root: true }
+    );
+    return;
+  }
+  if (isFirstPage) {
+    context.dispatch(
+      'conversationPage/markListRefreshed',
+      getConversationListKey(requestPayload),
+      { root: true }
+    );
+  }
   setPageFilter({
     dispatch: context.dispatch,
     filter: filterType,

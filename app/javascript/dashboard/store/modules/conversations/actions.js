@@ -9,6 +9,8 @@ import {
   isOnMentionsView,
   isOnUnattendedView,
 } from './helpers/actionHelpers';
+import { getConversationListScope } from './helpers';
+import { OPEN_LIST_ROWS } from '../conversationPage';
 import messageReadActions from './actions/messageReadActions';
 import * as Sentry from '@sentry/vue';
 
@@ -25,6 +27,62 @@ export const hasMessageFailedWithExternalError = pendingMessage => {
 };
 
 let fetchCountsInFlight = null;
+let latestListRequest = 0;
+
+/**
+ * Marks the conversation list as loading and returns a token identifying
+ * this request among all list requests.
+ *
+ * @param {Function} commit
+ * @returns {number}
+ */
+const startListRequest = commit => {
+  latestListRequest += 1;
+  commit(types.SET_LIST_LOADING_STATUS);
+  return latestListRequest;
+};
+
+/**
+ * Tells whether a list request belongs to a list that was reset (tab, filter
+ * or view switch) after it started. Its result must not reach the store; only
+ * the most recent request may still clear the loading flag.
+ *
+ * @param {Object} context - commit and rootGetters of the action
+ * @param {Object} request - { id, generation } captured when the request started
+ * @returns {boolean}
+ */
+const discardOutdatedListRequest = ({ commit, rootGetters }, request) => {
+  const generation = rootGetters?.['conversationPage/getGeneration'];
+  if (generation === request.generation) return false;
+  if (request.id === latestListRequest) {
+    commit(types.CLEAR_LIST_LOADING_STATUS);
+  }
+  return true;
+};
+
+/**
+ * Drops the cached rows of the list on screen when its first page fails while
+ * it shows rows from the cache only (it opened from the cache and none of its
+ * pages loaded since), so it shows what it would without the cache next to
+ * its error state. The selected conversation and rows received in real time
+ * stay. In every other case, a list confirmed by a page during this visit or
+ * a later page failing, the store is left as it is.
+ *
+ * @param {Object} context - commit and rootGetters of the action
+ * @param {Object} params - the failed request params, `page` included
+ * @param {Function} [replaceScope] - rows of the list, see getConversationListScope;
+ *   without it every cached row is dropped
+ */
+const clearCachedRowsOfFailedList = (
+  { commit, rootGetters },
+  params,
+  replaceScope
+) => {
+  const showsCachedRows =
+    rootGetters?.['conversationPage/getOpenListRows'] === OPEN_LIST_ROWS.CACHED;
+  if (params.page !== 1 || !showsCachedRows) return;
+  commit(types.REMOVE_CACHED_CONVERSATIONS, replaceScope);
+};
 
 // actions
 const actions = {
@@ -48,13 +106,30 @@ const actions = {
       return;
     }
     const generation = rootGetters?.['conversationPage/getGeneration'];
-    commit(types.SET_LIST_LOADING_STATUS);
+    const replaceScope = getConversationListScope(
+      params,
+      rootGetters?.getCurrentUser?.id
+    );
+    const request = { id: startListRequest(commit), generation };
     try {
       const {
         data: { data },
       } = await ConversationApi.get(params);
-      buildConversationList({ commit, dispatch }, params, data, filter);
+      if (discardOutdatedListRequest({ commit, rootGetters }, request)) return;
+      buildConversationList(
+        { commit, dispatch },
+        params,
+        data,
+        filter,
+        replaceScope
+      );
     } catch (error) {
+      if (discardOutdatedListRequest({ commit, rootGetters }, request)) return;
+      clearCachedRowsOfFailedList(
+        { commit, rootGetters },
+        params,
+        replaceScope
+      );
       commit(types.CLEAR_LIST_LOADING_STATUS);
       dispatch(
         'conversationPage/setLoadError',
@@ -62,6 +137,27 @@ const actions = {
         { root: true }
       );
     }
+  },
+
+  /**
+   * Drops the rows cached for lists other than the current one. Used after a
+   * websocket gap, when those rows may have missed real-time updates. Filtered
+   * and folder lists already hold only their own rows and are left as is.
+   */
+  pruneConversationsToCurrentList: ({ commit, state, rootGetters }) => {
+    const { conversationFilters, appliedFilters } = state;
+    if (
+      !conversationFilters.assigneeType ||
+      appliedFilters.length ||
+      rootGetters['customViews/getActiveConversationFolder']
+    ) {
+      return;
+    }
+    const scope = getConversationListScope(
+      conversationFilters,
+      rootGetters.getCurrentUser?.id
+    );
+    if (scope) commit(types.KEEP_CONVERSATIONS_OF_LIST, scope);
   },
 
   fetchAllConversationsForCounts: async ({ commit }) => {
@@ -108,11 +204,14 @@ const actions = {
       return;
     }
     const generation = rootGetters?.['conversationPage/getGeneration'];
-    commit(types.SET_LIST_LOADING_STATUS);
+    const request = { id: startListRequest(commit), generation };
     try {
       const { data } = await ConversationApi.filter(params);
+      if (discardOutdatedListRequest({ commit, rootGetters }, request)) return;
       buildConversationList({ commit, dispatch }, params, data, filter);
     } catch (error) {
+      if (discardOutdatedListRequest({ commit, rootGetters }, request)) return;
+      clearCachedRowsOfFailedList({ commit, rootGetters }, params);
       commit(types.CLEAR_LIST_LOADING_STATUS);
       dispatch(
         'conversationPage/setLoadError',

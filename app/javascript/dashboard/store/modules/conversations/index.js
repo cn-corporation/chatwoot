@@ -1,5 +1,9 @@
 import types from '../../mutation-types';
-import getters, { getSelectedChatConversation } from './getters';
+import getters, {
+  getLiveConversations,
+  getSelectedChatConversation,
+  getSidebarCountSource,
+} from './getters';
 import actions from './actions';
 import { findPendingMessageIndex } from './helpers';
 import { MESSAGE_STATUS } from 'shared/constants/messages';
@@ -8,10 +12,7 @@ import { BUS_EVENTS } from '../../../../shared/constants/busEvents';
 import { emitter } from 'shared/helpers/mitt';
 
 const recalculateUnreadCounts = _state => {
-  const source =
-    _state.sidebarCountsData.length > 0
-      ? _state.sidebarCountsData
-      : _state.allConversations;
+  const source = getSidebarCountSource(_state);
 
   const counts = {
     total: 0,
@@ -51,8 +52,70 @@ const recalculateUnreadCounts = _state => {
   _state.cachedUnreadCounts = counts;
 };
 
+/**
+ * Indexes the live stored rows by id, see getLiveConversations.
+ *
+ * @param {Object} _state - conversations module state
+ * @returns {Map<number, Object>} conversation id => stored row
+ */
+const indexLiveConversations = _state =>
+  new Map(
+    getLiveConversations(_state).map(conversation => [
+      conversation.id,
+      conversation,
+    ])
+  );
+
+export const MAX_CACHED_CONVERSATIONS = 500;
+
+/**
+ * Replaces the stored rows of one conversation list with a fresh first page.
+ * Rows outside `replaceScope` stay cached for the other lists, unless there
+ * are more than MAX_CACHED_CONVERSATIONS of them; without a scope every row
+ * is replaced. The selected conversation is always kept together with its
+ * loaded messages. The ids of the rows kept as cache are remembered until a
+ * page or a real-time update brings the row again.
+ *
+ * @param {Object} _state - conversations module state
+ * @param {Array} conversationList - fresh first page from the API
+ * @param {Function} [replaceScope] - conversation => boolean, rows it matches are replaced
+ */
+const replaceConversationList = (_state, conversationList, replaceScope) => {
+  const { selectedChatId } = _state;
+  const selectedChat = _state.allConversations.find(
+    c => c.id === selectedChatId
+  );
+  const freshList = conversationList.map(conversation => {
+    if (!selectedChat || conversation.id !== selectedChatId) {
+      return conversation;
+    }
+    return {
+      ...conversation,
+      allMessagesLoaded: selectedChat.allMessagesLoaded,
+      messages: selectedChat.messages,
+      dataFetched: selectedChat.dataFetched,
+    };
+  });
+  const freshIds = new Set(freshList.map(c => c.id));
+  const keptSelected =
+    selectedChat && !freshIds.has(selectedChatId) ? [selectedChat] : [];
+  const cachedList = replaceScope
+    ? _state.allConversations.filter(
+        conversation =>
+          !freshIds.has(conversation.id) &&
+          conversation.id !== selectedChatId &&
+          !replaceScope(conversation)
+      )
+    : [];
+  const keptCache =
+    cachedList.length > MAX_CACHED_CONVERSATIONS ? [] : cachedList;
+  _state.allConversations = [...freshList, ...keptSelected, ...keptCache];
+  _state.cachedConversationIds = new Set(keptCache.map(c => c.id));
+};
+
 const state = {
   allConversations: [],
+  cachedConversationIds: new Set(),
   attachments: {},
   listLoadingStatus: true,
   chatStatusFilter: wootConstants.STATUS_TYPE.OPEN,
@@ -90,29 +153,9 @@ export const mutations = {
       : payload.conversations;
     const shouldReplace = payload.replace === true;
 
-    if (shouldReplace && conversationList.length > 0) {
-      if (_state.selectedChatId) {
-        const existingSelectedConv = _state.allConversations.find(
-          c => c.id === _state.selectedChatId
-        );
-        if (existingSelectedConv) {
-          const newSelectedIndex = conversationList.findIndex(
-            c => c.id === _state.selectedChatId
-          );
-          if (newSelectedIndex >= 0) {
-            conversationList[newSelectedIndex] = {
-              ...conversationList[newSelectedIndex],
-              allMessagesLoaded: existingSelectedConv.allMessagesLoaded,
-              messages: existingSelectedConv.messages,
-              dataFetched: existingSelectedConv.dataFetched,
-            };
-          } else {
-            conversationList.push(existingSelectedConv);
-          }
-        }
-      }
-      _state.allConversations = conversationList;
-    } else if (!shouldReplace) {
+    if (shouldReplace) {
+      replaceConversationList(_state, conversationList, payload.replaceScope);
+    } else {
       // Add/update conversations (for pagination or updates)
       const newAllConversations = [..._state.allConversations];
       conversationList.forEach(conversation => {
@@ -132,10 +175,35 @@ export const mutations = {
             dataFetched: existingConversation.dataFetched,
           };
         }
+        _state.cachedConversationIds.delete(conversation.id);
       });
       _state.allConversations = newAllConversations;
     }
 
+    recalculateUnreadCounts(_state);
+  },
+  /**
+   * Drops the rows kept only as cache that belong to a list, or every cached
+   * row when no list test is given. The selected conversation stays.
+   *
+   * @param {Object} _state
+   * @param {Function} [isInList] - conversation => boolean
+   */
+  [types.REMOVE_CACHED_CONVERSATIONS](_state, isInList) {
+    const { selectedChatId, cachedConversationIds } = _state;
+    _state.allConversations = _state.allConversations.filter(
+      conversation =>
+        conversation.id === selectedChatId ||
+        !cachedConversationIds.has(conversation.id) ||
+        (isInList && !isInList(conversation))
+    );
+    recalculateUnreadCounts(_state);
+  },
+  [types.KEEP_CONVERSATIONS_OF_LIST](_state, isInList) {
+    _state.allConversations = _state.allConversations.filter(
+      conversation =>
+        conversation.id === _state.selectedChatId || isInList(conversation)
+    );
     recalculateUnreadCounts(_state);
   },
   [types.EMPTY_ALL_CONVERSATION](_state) {
@@ -145,12 +213,13 @@ export const mutations = {
   },
 
   [types.UPDATE_CONVERSATIONS_FOR_COUNTS](_state, conversations) {
+    const liveConversations = indexLiveConversations(_state);
     const apiIds = new Set();
     const result = [];
     conversations.forEach(conv => {
       if (apiIds.has(conv.id)) return;
       apiIds.add(conv.id);
-      const liveConv = _state.allConversations.find(c => c.id === conv.id);
+      const liveConv = liveConversations.get(conv.id);
       const src = liveConv || conv;
       result.push({
         id: conv.id,
@@ -169,7 +238,7 @@ export const mutations = {
 
     _state.sidebarCountsData.forEach(existing => {
       if (apiIds.has(existing.id)) return;
-      const liveConv = _state.allConversations.find(c => c.id === existing.id);
+      const liveConv = liveConversations.get(existing.id);
       if (!liveConv) return;
       result.push({
         id: existing.id,
@@ -361,6 +430,7 @@ export const mutations = {
     if (!exists) {
       _state.allConversations.push(conversation);
     }
+    _state.cachedConversationIds.delete(conversation.id);
     if (
       _state.sidebarCountsData.length > 0 &&
       !_state.sidebarCountsData.some(c => c.id === conversation.id)
@@ -402,6 +472,7 @@ export const mutations = {
       if (conversation.updated_at < selectedConversation.updated_at) {
         return;
       }
+      _state.cachedConversationIds.delete(conversation.id);
 
       const { messages, ...updates } = conversation;
       allConversations[index] = { ...selectedConversation, ...updates };
@@ -440,6 +511,7 @@ export const mutations = {
         emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE);
       }
     } else {
+      _state.cachedConversationIds.delete(conversation.id);
       if (!_state.allConversations.some(c => c.id === conversation.id)) {
         _state.allConversations.push(conversation);
       }

@@ -208,11 +208,27 @@ class Conversation < ApplicationRecord
   end
 
   def unread_incoming_messages
+    return @preloaded_unread_incoming[:messages] if @preloaded_unread_incoming
+
     unread_messages.where(account_id: account_id).incoming.last(10)
   end
 
   def unread_incoming_messages_count
+    return @preloaded_unread_incoming[:count] if @preloaded_unread_incoming
+
     unread_messages.where(account_id: account_id).incoming.count
+  end
+
+  # Supplies what #unread_incoming_messages and #unread_incoming_messages_count return for this instance, batch-loaded
+  # for a page of list rows by Conversations::ListRowPreloader. Instances that were not preloaded query as before.
+  def preload_unread_incoming_messages(messages, count)
+    @preloaded_unread_incoming = { messages: messages, count: count }
+  end
+
+  # Also drops what #preload_unread_incoming_messages supplied, so the reloaded instance queries its unread messages again.
+  def reload(*)
+    @preloaded_unread_incoming = nil
+    super
   end
 
   def cached_label_list_array

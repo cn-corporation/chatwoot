@@ -1,8 +1,8 @@
 class Api::V1::Accounts::Conversations::DraftMessagesController < Api::V1::Accounts::Conversations::BaseController
   def show
-    render json: { has_draft: false } and return unless Redis::Alfred.exists?(draft_redis_key)
-
     draft_message = Redis::Alfred.get(draft_redis_key)
+    render json: { has_draft: false } and return if draft_message.nil?
+
     render json: { has_draft: true, message: draft_message }
   end
 

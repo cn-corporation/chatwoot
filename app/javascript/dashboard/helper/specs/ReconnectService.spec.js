@@ -347,5 +347,19 @@ describe('ReconnectService', () => {
         BUS_EVENTS.WEBSOCKET_RECONNECT_COMPLETED
       );
     });
+
+    it('prunes conversations cached for other lists before refetching', async () => {
+      const order = [];
+      storeMock.dispatch.mockImplementation(action => order.push(action));
+      reconnectService.handleRouteSpecificFetch = vi.fn(() =>
+        order.push('handleRouteSpecificFetch')
+      );
+      reconnectService.revalidateCaches = vi.fn();
+      await reconnectService.onReconnect();
+      expect(order).toEqual([
+        'pruneConversationsToCurrentList',
+        'handleRouteSpecificFetch',
+      ]);
+    });
   });
 });

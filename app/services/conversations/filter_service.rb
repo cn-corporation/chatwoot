@@ -31,11 +31,13 @@ class Conversations::FilterService < FilterService
 
     conversations = if needs_contact_join
                       @account.conversations.joins(:contact).includes(
-                        :taggings, :inbox, { assignee: { avatar_attachment: [:blob] } }, { contact: { avatar_attachment: [:blob] } }, :team, :messages, :contact_inbox
+                        :taggings, :inbox, { assignee: { avatar_attachment: [:blob] } }, { contact: { avatar_attachment: [:blob] } },
+                        :team, :contact_inbox
                       ).references(:contacts)
                     else
                       @account.conversations.includes(
-                        :taggings, :inbox, { assignee: { avatar_attachment: [:blob] } }, { contact: { avatar_attachment: [:blob] } }, :team, :messages, :contact_inbox
+                        :taggings, :inbox, { assignee: { avatar_attachment: [:blob] } }, { contact: { avatar_attachment: [:blob] } },
+                        :team, :contact_inbox
                       )
                     end
 

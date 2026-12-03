@@ -136,6 +136,7 @@ Rails.application.routes.draw do
               get :meta
               get :search
               get :sidebar_counts
+              get :rows
               post :filter
             end
             scope module: :conversations do

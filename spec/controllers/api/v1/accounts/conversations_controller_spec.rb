@@ -688,6 +688,24 @@ RSpec.describe 'Conversations API', type: :request do
         expect(conversation.reload.assignee_last_seen_at).not_to be_nil
       end
 
+      it 'writes the agent and assignee last seen times in one statement, and only the agent one for another agent' do
+        updates = []
+        subscriber = ->(*, payload) { updates << payload[:sql] if payload[:sql].start_with?('UPDATE "conversations"') }
+        path = "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/update_last_seen"
+        conversation.update!(assignee_id: agent.id)
+        headers = agent.create_new_auth_token
+
+        ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') { post path, headers: headers, as: :json }
+        expect(updates).to eq(['UPDATE "conversations" SET "agent_last_seen_at" = $1, "assignee_last_seen_at" = $2 WHERE "conversations"."id" = $3'])
+        expect(conversation.reload.assignee_last_seen_at).to eq(conversation.agent_last_seen_at)
+
+        conversation.update!(assignee_id: create(:user, account: account, role: :agent).id)
+        updates.clear
+        ActiveSupport::Notifications.subscribed(subscriber, 'sql.active_record') { post path, headers: headers, as: :json }
+        expect(updates).to eq(['UPDATE "conversations" SET "agent_last_seen_at" = $1 WHERE "conversations"."id" = $2'])
+        expect(conversation.reload.agent_last_seen_at).to be > conversation.assignee_last_seen_at
+      end
+
       it 'announces that the agent read the conversation' do
         allow(Rails.configuration.dispatcher).to receive(:dispatch)
 

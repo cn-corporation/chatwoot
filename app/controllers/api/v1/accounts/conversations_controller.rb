@@ -3,16 +3,18 @@ class Api::V1::Accounts::ConversationsController < Api::V1::Accounts::BaseContro
   include DateRangeHelper
   include HmacConcern
 
-  before_action :conversation, except: [:index, :meta, :search, :create, :filter, :sidebar_counts]
+  before_action :conversation, except: [:index, :meta, :search, :create, :filter, :sidebar_counts, :rows]
   before_action :inbox, :contact, :contact_inbox, only: [:create]
   include SupportWorkflowLock
+  lock_support_workflow_reads :show
 
-  ATTACHMENT_RESULTS_PER_PAGE = 100
+  ROW_IDS_LIMIT = 100
 
   def index
     result = conversation_finder.perform
     @conversations = result[:conversations]
     @conversations_count = result[:count]
+    @list_rows = Conversations::ListRowPreloader.new(@conversations).call
   end
 
   def meta
@@ -24,6 +26,17 @@ class Api::V1::Accounts::ConversationsController < Api::V1::Accounts::BaseContro
     result = conversation_finder.perform
     @conversations = result[:conversations]
     @conversations_count = result[:count]
+  end
+
+  # Renders the list rows (same partial as #index) for up to ROW_IDS_LIMIT display ids,
+  # restricted to conversations this user can see in the conversation list.
+  def rows
+    ids = Array.wrap(params[:ids]).compact_blank
+    render json: { error: 'too_many_ids' }, status: :unprocessable_entity and return if ids.size > ROW_IDS_LIMIT
+    render json: { error: 'invalid_ids' }, status: :unprocessable_entity and return unless ids.all? { |id| id.to_s.match?(/\A\d+\z/) }
+
+    @conversations = ConversationRowsFinder.new(Current.user, ids.map(&:to_i)).rows_relation
+    @list_rows = Conversations::ListRowPreloader.new(@conversations).call
   end
 
   def sidebar_counts
@@ -61,12 +74,8 @@ class Api::V1::Accounts::ConversationsController < Api::V1::Accounts::BaseContro
   end
 
   def attachments
-    @attachments_count = @conversation.attachments.count
-    @attachments = @conversation.attachments
-                                .includes(:message)
-                                .order(created_at: :desc)
-                                .page(attachment_params[:page])
-                                .per(ATTACHMENT_RESULTS_PER_PAGE)
+    @attachments = AttachmentFinder.new(@conversation, attachment_params).perform
+    @attachments_count = @attachments.total_count
   end
 
   def show; end
@@ -86,6 +95,7 @@ class Api::V1::Accounts::ConversationsController < Api::V1::Accounts::BaseContro
     result = ::Conversations::FilterService.new(params.permit!, current_user, current_account).perform
     @conversations = result[:conversations]
     @conversations_count = result[:count]
+    @list_rows = Conversations::ListRowPreloader.new(@conversations).call
   rescue CustomExceptions::CustomFilter::InvalidAttribute,
          CustomExceptions::CustomFilter::InvalidOperator,
          CustomExceptions::CustomFilter::InvalidQueryOperator,
@@ -196,9 +206,10 @@ class Api::V1::Accounts::ConversationsController < Api::V1::Accounts::BaseContro
   end
 
   def update_last_seen_on_conversation(last_seen_at, update_assignee)
+    columns = { agent_last_seen_at: last_seen_at }
+    columns[:assignee_last_seen_at] = last_seen_at if update_assignee.present?
     # rubocop:disable Rails/SkipsModelValidations
-    @conversation.update_column(:agent_last_seen_at, last_seen_at)
-    @conversation.update_column(:assignee_last_seen_at, last_seen_at) if update_assignee.present?
+    @conversation.update_columns(columns)
     # rubocop:enable Rails/SkipsModelValidations
   end
 

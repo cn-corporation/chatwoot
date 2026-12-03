@@ -46,6 +46,20 @@ RSpec.describe 'Conversation Draft Messages API', type: :request do
         expect(response.body).to include(message)
       end
 
+      it 'tells there is no draft message when none was saved and returns an empty saved draft' do
+        Redis::Alfred.delete(cache_key)
+        get api_v1_account_conversation_draft_messages_url(account_id: account.id, conversation_id: conversation.display_id),
+            headers: agent.create_new_auth_token,
+            as: :json
+        expect(response.body).to eq({ has_draft: false }.to_json)
+
+        Redis::Alfred.set(cache_key, '')
+        get api_v1_account_conversation_draft_messages_url(account_id: account.id, conversation_id: conversation.display_id),
+            headers: agent.create_new_auth_token,
+            as: :json
+        expect(response.body).to eq({ has_draft: true, message: '' }.to_json)
+      end
+
       it 'removes the draft messages for the conversation' do
         Redis::Alfred.set(cache_key, message)
         expect(Redis::Alfred.get(cache_key)).to eq(message)

@@ -140,6 +140,7 @@ class ReconnectService {
   };
 
   onReconnect = async () => {
+    await this.store.dispatch('pruneConversationsToCurrentList');
     await this.handleRouteSpecificFetch();
     await this.revalidateCaches();
     emitter.emit(BUS_EVENTS.WEBSOCKET_RECONNECT_COMPLETED);

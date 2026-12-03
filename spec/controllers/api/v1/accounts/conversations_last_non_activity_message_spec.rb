@@ -96,6 +96,12 @@ RSpec.describe 'Conversation list last_non_activity_message lookup', type: :requ
   end
 
   it 'renders the previous last_non_activity_message on the per-row partial path' do
+    allow(Conversations::ListRowPreloader).to receive(:new).and_return(instance_double(Conversations::ListRowPreloader, call: nil))
+
+    expect(rendered_last_non_activity_message_ids).to eq(expected_ids)
+  end
+
+  it 'renders the previous last_non_activity_message on the preloaded path' do
     expect(rendered_last_non_activity_message_ids).to eq(expected_ids)
   end
 
@@ -109,6 +115,12 @@ RSpec.describe 'Conversation list last_non_activity_message lookup', type: :requ
   end
 
   it 'lets the per-row lookup use the object-content partial index' do
+    allow(Conversations::ListRowPreloader).to receive(:new).and_return(instance_double(Conversations::ListRowPreloader, call: nil))
+
+    expect(lookup_plan).to match(/index_messages_on_conv_id_object_content\b/)
+  end
+
+  it 'lets the preloaded lookup use the object-content partial index' do
     expect(lookup_plan).to match(/index_messages_on_conv_id_object_content\b/)
   end
 end

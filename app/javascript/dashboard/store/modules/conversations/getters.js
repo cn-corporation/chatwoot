@@ -1,5 +1,13 @@
 import { MESSAGE_TYPE } from 'shared/constants/messages';
-import { applyPageFilters, applyRoleFilter, sortComparator } from './helpers';
+import {
+  MINE_STATUSES,
+  applyPageFilters,
+  applyRoleFilter,
+  matchesMineList,
+  matchesResolvedList,
+  matchesUnassignedList,
+  sortComparator,
+} from './helpers';
 import filterQueryGenerator from 'dashboard/helper/filterQueryGenerator';
 import { matchesFilters } from './helpers/filterHelpers';
 import {
@@ -8,14 +16,40 @@ import {
 } from '../../../helper/permissionsHelper';
 import camelcaseKeys from 'camelcase-keys';
 
-// The "Mine" view keeps a conversation visible after it is moved to stand_by
-const MINE_STATUSES = ['open', 'stand_by'];
-
 export const getSelectedChatConversation = ({
   allConversations,
   selectedChatId,
 }) =>
   allConversations.filter(conversation => conversation.id === selectedChatId);
+
+/**
+ * Returns the stored rows that are live: the rows of the list on screen, the
+ * selected conversation and rows received in real time, i.e. the rows the
+ * store held before it cached other lists. Rows kept only as cache for other
+ * lists are left out, they may have missed changes that are not broadcast.
+ *
+ * @param {Object} _state - conversations module state
+ * @returns {Array}
+ */
+export const getLiveConversations = ({
+  allConversations,
+  cachedConversationIds,
+}) =>
+  allConversations.filter(
+    conversation => !cachedConversationIds.has(conversation.id)
+  );
+
+/**
+ * Returns the conversations sidebar counts are computed from: the sidebar
+ * counts data once loaded, otherwise the live stored rows.
+ *
+ * @param {Object} _state - conversations module state
+ * @returns {Array}
+ */
+export const getSidebarCountSource = _state =>
+  _state.sidebarCountsData.length > 0
+    ? _state.sidebarCountsData
+    : getLiveConversations(_state);
 
 const getAssigneeId = conversation =>
   conversation?.assignee_id ?? conversation?.meta?.assignee?.id;
@@ -118,18 +152,8 @@ const getters = {
   },
   getMineChats: (_state, _, __, rootGetters) => activeFilters => {
     const currentUserID = rootGetters.getCurrentUser?.id;
-    const filters =
-      activeFilters.status === 'open'
-        ? { ...activeFilters, status: MINE_STATUSES }
-        : activeFilters;
-
     return _state.allConversations
-      .filter(conversation => {
-        const { assignee } = conversation.meta;
-        const isAssignedToMe = assignee && assignee.id === currentUserID;
-        const shouldFilter = applyPageFilters(conversation, filters);
-        return isAssignedToMe && shouldFilter;
-      })
+      .filter(matchesMineList(activeFilters, currentUserID))
       .sort((a, b) => sortComparator(a, b, _state.chatSortFilter));
   },
   getAppliedConversationFiltersV2: _state => {
@@ -145,21 +169,12 @@ const getters = {
   },
   getUnAssignedChats: _state => activeFilters => {
     return _state.allConversations
-      .filter(conversation => {
-        const { assignee } = conversation.meta;
-        const isUnAssigned = !assignee || !assignee.id;
-        const shouldFilter = applyPageFilters(conversation, activeFilters);
-        return isUnAssigned && shouldFilter;
-      })
+      .filter(matchesUnassignedList(activeFilters))
       .sort((a, b) => sortComparator(a, b, _state.chatSortFilter));
   },
   getResolvedChats: _state => activeFilters => {
     return _state.allConversations
-      .filter(conversation => {
-        const isResolved = conversation.status === 'resolved';
-        const shouldFilter = applyPageFilters(conversation, activeFilters);
-        return isResolved && shouldFilter;
-      })
+      .filter(matchesResolvedList(activeFilters))
       .sort((a, b) => sortComparator(a, b, 'last_activity_at_desc'));
   },
   getAllStatusChats: (_state, _, __, rootGetters) => activeFilters => {
@@ -242,10 +257,7 @@ const getters = {
 
   // Get conversations for tab counts in label views
   getConversationsForLabelTabs: _state => label => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
 
     return source.filter(conversation => {
       if (!conversation.labels || !Array.isArray(conversation.labels)) {
@@ -257,10 +269,7 @@ const getters = {
 
   // Get conversations for tab counts in team views
   getConversationsForTeamTabs: _state => teamId => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
 
     return source.filter(conversation => {
       const convTeamId = conversation.team_id || conversation.meta?.team?.id;
@@ -269,10 +278,7 @@ const getters = {
   },
 
   getConversationsForInboxTabs: _state => inboxId => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
 
     if (!inboxId) {
       return source;
@@ -298,10 +304,7 @@ const getters = {
     },
 
   getTotalOperatorUnreadCount: (_state, _getters, _rootState, rootGetters) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
     const currentUserId = rootGetters.getCurrentUser?.id;
 
     if (source.length === 0) return 0;
@@ -315,10 +318,7 @@ const getters = {
 
   getOperatorUnreadCountForInbox:
     (_state, selfGetters, _rootState, rootGetters) => inboxId => {
-      const source =
-        _state.sidebarCountsData.length > 0
-          ? _state.sidebarCountsData
-          : _state.allConversations;
+      const source = getSidebarCountSource(_state);
       const currentUserId = rootGetters.getCurrentUser?.id;
 
       return source
@@ -337,10 +337,7 @@ const getters = {
 
   getOperatorUnreadCountForTeam:
     (_state, selfGetters, _rootState, rootGetters) => teamId => {
-      const source =
-        _state.sidebarCountsData.length > 0
-          ? _state.sidebarCountsData
-          : _state.allConversations;
+      const source = getSidebarCountSource(_state);
       const currentUserId = rootGetters.getCurrentUser?.id;
 
       return source
@@ -360,10 +357,7 @@ const getters = {
 
   getOperatorUnreadCountForLabel:
     (_state, selfGetters, _rootState, rootGetters) => labelTitle => {
-      const source =
-        _state.sidebarCountsData.length > 0
-          ? _state.sidebarCountsData
-          : _state.allConversations;
+      const source = getSidebarCountSource(_state);
       const currentUserId = rootGetters.getCurrentUser?.id;
 
       return source
@@ -387,10 +381,7 @@ const getters = {
     },
 
   getSidebarAllCount: (_state, _getters, _rootState, rootGetters) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
 
     return source.filter(conv => {
       if (!passesDialogueSegregation(conv, rootGetters)) return false;
@@ -402,10 +393,7 @@ const getters = {
   },
 
   getSidebarUnattendedCount: (_state, _getters, _rootState, rootGetters) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
     const currentUserId = rootGetters.getCurrentUser?.id;
 
     return source.filter(conv => {
@@ -419,10 +407,7 @@ const getters = {
   },
 
   getSidebarMineCount: (_state, _getters, _rootState, rootGetters) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
     const currentUserId = rootGetters.getCurrentUser?.id;
 
     return source.filter(conv => {
@@ -435,10 +420,7 @@ const getters = {
   },
 
   getSidebarStandByCount: (_state, _getters, _rootState, rootGetters) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
 
     return source.filter(conv => {
       if (!passesDialogueSegregation(conv, rootGetters)) return false;
@@ -447,10 +429,7 @@ const getters = {
   },
 
   getSidebarTotalCountForTeam: _state => teamId => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
 
     return source.filter(conv => {
       const convTeamId = conv.team_id || conv.meta?.team?.id;
@@ -472,10 +451,7 @@ const getters = {
     _rootState,
     rootGetters
   ) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
     const currentUserId = rootGetters.getCurrentUser?.id;
 
     if (source.length === 0) return 0;
@@ -498,10 +474,7 @@ const getters = {
     _rootState,
     rootGetters
   ) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
     const currentUserId = rootGetters.getCurrentUser?.id;
 
     if (source.length === 0) return 0;
@@ -518,10 +491,7 @@ const getters = {
   },
 
   getMineOperatorUnreadCount: (_state, _getters, _rootState, rootGetters) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
     const currentUserId = rootGetters.getCurrentUser?.id;
 
     if (source.length === 0) return 0;
@@ -540,10 +510,7 @@ const getters = {
     _rootState,
     rootGetters
   ) => {
-    const source =
-      _state.sidebarCountsData.length > 0
-        ? _state.sidebarCountsData
-        : _state.allConversations;
+    const source = getSidebarCountSource(_state);
     const currentUserId = rootGetters.getCurrentUser?.id;
 
     if (source.length === 0) return 0;

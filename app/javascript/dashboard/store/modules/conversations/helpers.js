@@ -1,5 +1,9 @@
 import { CONVERSATION_PRIORITY_ORDER } from 'shared/constants/messages';
 
+export const MINE_STATUSES = ['open', 'stand_by'];
+
+const LOCALLY_MATCHED_CONVERSATION_TYPES = ['mine', 'pending', 'unattended'];
+
 export const findPendingMessageIndex = (chat, message) => {
   const { echo_id: tempMessageId } = message;
   return chat.messages.findIndex(
@@ -39,14 +43,7 @@ export const filterByUnattended = (
 };
 
 export const applyPageFilters = (conversation, filters) => {
-  const {
-    inboxId,
-    status,
-    labels = [],
-    teamId,
-    conversationType,
-    assigneeType,
-  } = filters;
+  const { inboxId, status, labels = [], teamId, conversationType } = filters;
   const {
     status: chatStatus,
     inbox_id: chatInboxId,
@@ -72,6 +69,103 @@ export const applyPageFilters = (conversation, filters) => {
 
   return shouldFilter;
 };
+
+/**
+ * Builds the membership test of the "Mine" list. The open status also keeps
+ * stand_by conversations, matching the backend.
+ *
+ * @param {Object} filters - Chat list filters (status, inboxId, teamId, labels...)
+ * @param {number|string} currentUserId - The ID of the current user
+ * @returns {Function} conversation => boolean
+ */
+export const matchesMineList = (filters, currentUserId) => {
+  const pageFilters =
+    filters.status === 'open' ? { ...filters, status: MINE_STATUSES } : filters;
+  return conversation => {
+    const { assignee } = conversation.meta;
+    const isAssignedToMe = Boolean(assignee) && assignee.id === currentUserId;
+    return isAssignedToMe && applyPageFilters(conversation, pageFilters);
+  };
+};
+
+/**
+ * Builds the membership test of the unassigned list.
+ *
+ * @param {Object} filters - Chat list filters
+ * @returns {Function} conversation => boolean
+ */
+export const matchesUnassignedList = filters => conversation => {
+  const { assignee } = conversation.meta;
+  const isUnAssigned = !assignee || !assignee.id;
+  return isUnAssigned && applyPageFilters(conversation, filters);
+};
+
+/**
+ * Builds the membership test of the archive (resolved) list.
+ *
+ * @param {Object} filters - Chat list filters
+ * @returns {Function} conversation => boolean
+ */
+export const matchesResolvedList = filters => conversation =>
+  conversation.status === 'resolved' && applyPageFilters(conversation, filters);
+
+/**
+ * Tells whether list membership for a sidebar conversation type can be
+ * decided on the client. Participating and mention lists depend on server
+ * data the conversation payload does not carry.
+ *
+ * @param {string} [conversationType]
+ * @returns {boolean}
+ */
+export const canMatchConversationListLocally = conversationType =>
+  !conversationType ||
+  LOCALLY_MATCHED_CONVERSATION_TYPES.includes(conversationType);
+
+/**
+ * Returns the membership test of the conversation list a page request was
+ * made for. It is a superset of what the chat list getters show for the same
+ * filters, so replacing every stored conversation it matches drops all stale
+ * rows of that list while keeping the rows cached for other lists.
+ *
+ * @param {Object} filters - The request params (assigneeType, status, conversationType...)
+ * @param {number|string} currentUserId - The ID of the current user
+ * @returns {Function|undefined} conversation => boolean, or undefined when the
+ *   list cannot be matched locally and the whole store has to be replaced
+ */
+export const getConversationListScope = (filters, currentUserId) => {
+  const { assigneeType, conversationType } = filters;
+  if (!canMatchConversationListLocally(conversationType)) return undefined;
+  if (conversationType === 'mine') {
+    return matchesMineList(filters, currentUserId);
+  }
+  if (assigneeType === 'unassigned') return matchesUnassignedList(filters);
+  if (assigneeType === 'resolved') return matchesResolvedList(filters);
+  return conversation => applyPageFilters(conversation, filters);
+};
+
+/**
+ * Identifies a conversation list when tracking how fresh its stored rows are.
+ * A filtered or folder list is identified by its filter query, any other list
+ * by the filters that decide which conversations belong to it. Paging and
+ * sorting do not make another list.
+ *
+ * @param {Object} params - The list request params (queryData, or assigneeType, status, inboxId...)
+ * @returns {string}
+ */
+export const getConversationListKey = ({
+  queryData,
+  assigneeType,
+  status,
+  inboxId,
+  teamId,
+  labels,
+  conversationType,
+}) =>
+  JSON.stringify(
+    queryData
+      ? { queryData }
+      : { assigneeType, status, inboxId, teamId, labels, conversationType }
+  );
 
 /**
  * Filters conversations based on user role and permissions

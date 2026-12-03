@@ -40,6 +40,7 @@ import ConversationCloseTopicsModal from './ConversationCloseTopicsModal.vue';
 import { useUISettings } from 'dashboard/composables/useUISettings';
 import { useAlert } from 'dashboard/composables';
 import { useChatListKeyboardEvents } from 'dashboard/composables/chatlist/useChatListKeyboardEvents';
+import { useChatListPaging } from 'dashboard/composables/chatlist/useChatListPaging';
 import {
   useBulkActions,
   MAX_BULK_MESSAGE_SELECTIONS,
@@ -71,6 +72,11 @@ import {
   filterItemsByPermission,
 } from 'dashboard/helper/permissionsHelper.js';
 import { matchesFilters } from '../store/modules/conversations/helpers/filterHelpers';
+import {
+  canMatchConversationListLocally,
+  getConversationListKey,
+} from '../store/modules/conversations/helpers';
+import { OPEN_LIST_ROWS } from '../store/modules/conversationPage';
 import { ASSIGNEE_TYPE_TAB_PERMISSIONS } from 'dashboard/constants/permissions.js';
 
 import 'vue-virtual-scroller/dist/vue-virtual-scroller.css';
@@ -147,7 +153,6 @@ const showAddFoldersModal = ref(false);
 const showDeleteFoldersModal = ref(false);
 const isContextMenuOpen = ref(false);
 const appliedFilter = ref([]);
-const isLoadingMore = ref(false);
 const advancedFilterTypes = ref(
   advancedFilterOptions.map(filter => ({
     ...filter,
@@ -172,6 +177,7 @@ const inboxesList = useMapGetter('inboxes/getInboxes');
 const campaigns = useMapGetter('campaigns/getAllCampaigns');
 const labels = useMapGetter('labels/getLabels');
 const currentAccountId = useMapGetter('getCurrentAccountId');
+const listGeneration = useMapGetter('conversationPage/getGeneration');
 
 const myTeams = useMapGetter('teams/getMyTeams');
 // We can't useFunctionGetter here since it needs to be called on setup?
@@ -239,13 +245,6 @@ const {
 });
 
 // computed
-const intersectionObserverOptions = computed(() => {
-  return {
-    root: conversationListRef.value,
-    rootMargin: '100px 0px 100px 0px',
-  };
-});
-
 const hasAppliedFilters = computed(() => {
   return appliedFilters.value.length !== 0;
 });
@@ -342,14 +341,28 @@ const showAssigneeInConversationCard = computed(() => {
   );
 });
 
-const currentPageFilterKey = computed(() => {
-  if (hasAppliedFiltersOrActiveFolders.value) {
-    return 'appliedFilters';
+const listAssigneeType = computed(() => {
+  if (props.conversationType === 'mine') {
+    return 'me';
   }
   if (props.conversationType === 'pending') {
     return 'stand_by';
   }
   return activeAssigneeTab.value;
+});
+
+const currentPageFilterKey = computed(() => {
+  if (hasAppliedFiltersOrActiveFolders.value) {
+    return 'appliedFilters';
+  }
+  return listAssigneeType.value;
+});
+
+const isListMatchedLocally = computed(() => {
+  return (
+    hasAppliedFiltersOrActiveFolders.value ||
+    canMatchConversationListLocally(props.conversationType)
+  );
 });
 
 const inbox = useFunctionGetter('inboxes/getInbox', activeInbox);
@@ -380,21 +393,13 @@ const conversationFilters = computed(() => {
   if (activeAssigneeTab.value === 'resolved') {
     status = 'resolved';
   }
-
-  let assigneeType = activeAssigneeTab.value;
-
-  if (props.conversationType === 'mine') {
-    assigneeType = 'me';
-  }
-
   if (props.conversationType === 'pending') {
-    assigneeType = 'stand_by';
     status = 'stand_by';
   }
 
   return {
     inboxId: props.conversationInbox ? props.conversationInbox : undefined,
-    assigneeType,
+    assigneeType: listAssigneeType.value,
     status,
     sortBy: activeSortBy.value,
     page: conversationListPagination.value,
@@ -404,16 +409,58 @@ const conversationFilters = computed(() => {
   };
 });
 
-const loadErrorFilterKey = computed(() => {
-  if (hasAppliedFiltersOrActiveFolders.value) {
-    return 'appliedFilters';
-  }
-  return conversationFilters.value.assigneeType;
-});
 const hasLoadError = useFunctionGetter(
   'conversationPage/hasLoadError',
-  loadErrorFilterKey
+  currentPageFilterKey
 );
+
+const listKey = computed(() => {
+  if (hasActiveFolders.value) {
+    return getConversationListKey({
+      queryData: useSnakeCase(activeFolder.value.query),
+    });
+  }
+  if (hasAppliedFilters.value) {
+    return getConversationListKey({
+      queryData: filterQueryGenerator(useSnakeCase(appliedFilters.value)),
+    });
+  }
+  return getConversationListKey(conversationFilters.value);
+});
+
+const openListRows = useMapGetter('conversationPage/getOpenListRows');
+
+/**
+ * Starts a visit when another list opens. Before its first page arrives the
+ * list shows its rows cached in the store only if the client can match them
+ * and that page last loaded within the cache max age; the decision is taken
+ * once, when the list opens. A reload of the same list (sort change, refreshed
+ * teams or folders) is no new visit and keeps its confirmed rows on screen.
+ *
+ * @param {string} key - listKey of the opened list
+ */
+function onListOpened(key) {
+  store.dispatch('conversationPage/openList', {
+    fromCache:
+      isListMatchedLocally.value &&
+      store.getters['conversationPage/isListRecentlyRefreshed'](key),
+  });
+}
+
+watch(listKey, onListOpened, { immediate: true });
+
+const canShowStoredRows = computed(
+  () => openListRows.value !== OPEN_LIST_ROWS.HIDDEN
+);
+
+const { prefetchObserverOptions, trackPageRequest, loadNextPage, scrollToTop } =
+  useChatListPaging({
+    scrollerRef: conversationDynamicScroller,
+    generation: listGeneration,
+    hasEndReached: hasCurrentPageEndReached,
+    isListLoading: chatListLoading,
+    hasLoadError,
+  });
 
 const activeTeam = computed(() => {
   if (props.teamId) {
@@ -458,6 +505,10 @@ const pageTitle = computed(() => {
 
 const conversationList = computed(() => {
   let localConversationList = [];
+
+  if (!canShowStoredRows.value) {
+    return localConversationList;
+  }
 
   if (!hasAppliedFiltersOrActiveFolders.value) {
     const filters = conversationFilters.value;
@@ -577,13 +628,22 @@ function fetchSavedFilteredConversations(payload, retry = false) {
     .then(emitConversationLoaded);
 }
 
+/**
+ * Starts a new list generation: page counters, end and error flags are reset
+ * and the list scrolls back to its first row.
+ */
+function resetListPaging() {
+  store.dispatch('conversationPage/reset');
+  scrollToTop();
+}
+
 function onApplyFilter(payload) {
   payload = useSnakeCase(payload);
   resetBulkActions();
   foldersQuery.value = filterQueryGenerator(payload);
-  store.dispatch('conversationPage/reset');
+  resetListPaging();
   store.dispatch('emptyAllConversations');
-  fetchFilteredConversations(payload);
+  trackPageRequest(fetchFilteredConversations(payload));
 }
 
 function closeAdvanceFiltersModal() {
@@ -736,68 +796,57 @@ function fetchConversations(retry = false) {
 function resetAndFetchData() {
   appliedFilter.value = [];
   resetBulkActions();
-  store.dispatch('conversationPage/reset');
+  resetListPaging();
   store.dispatch('emptyAllConversations');
   store.dispatch('clearConversationFilters');
   if (hasActiveFolders.value) {
     const payload = activeFolder.value.query;
-    fetchSavedFilteredConversations(payload);
+    trackPageRequest(fetchSavedFilteredConversations(payload));
   }
   if (props.foldersId) {
     return;
   }
-  fetchConversations();
+  trackPageRequest(fetchConversations());
   store.dispatch('conversationStats/get', conversationFilters.value);
 }
 
-function loadMoreConversations(retry = false) {
-  if (
-    hasCurrentPageEndReached.value ||
-    chatListLoading.value ||
-    isLoadingMore.value ||
-    (hasLoadError.value && !retry)
-  ) {
-    return;
-  }
-
-  isLoadingMore.value = true;
-
-  let loadPromise;
+/**
+ * Fetches the page after the last loaded one for the active list type.
+ *
+ * @param {boolean} retry - request the page again after a failure
+ * @returns {Promise}
+ */
+function fetchNextPage(retry) {
   if (!hasAppliedFiltersOrActiveFolders.value) {
-    loadPromise = fetchConversations(retry);
-  } else if (hasActiveFolders.value) {
-    loadPromise = fetchSavedFilteredConversations(
-      activeFolder.value.query,
-      retry
-    );
-  } else if (hasAppliedFilters.value) {
-    loadPromise = fetchFilteredConversations(appliedFilters.value, retry);
+    return fetchConversations(retry);
   }
-
-  // Ensure flag is cleared even if request fails
-  Promise.resolve(loadPromise).finally(() => {
-    isLoadingMore.value = false;
-  });
+  if (hasActiveFolders.value) {
+    return fetchSavedFilteredConversations(activeFolder.value.query, retry);
+  }
+  return fetchFilteredConversations(appliedFilters.value, retry);
 }
 
+function loadMoreConversations(retry = false) {
+  loadNextPage(fetchNextPage, retry);
+}
+
+/**
+ * Switches the assignee tab. Rows cached for the tab render at once while its
+ * first page refreshes in the background, if the tab was refreshed recently
+ * (see canShowStoredRows); the click is never ignored, a response for the
+ * previous tab is discarded by the list generation.
+ *
+ * @param {string} selectedTab
+ */
 function updateAssigneeTab(selectedTab) {
-  if (activeAssigneeTab.value !== selectedTab) {
-    // Guard against switching while data is loading
-    if (chatListLoading.value || isLoadingMore.value) {
-      return;
-    }
-
-    resetBulkActions();
-    emitter.emit('clearSearchInput');
-
-    // Reset page counter for the new tab before switching
-    store.dispatch('conversationPage/reset');
-
-    activeAssigneeTab.value = selectedTab;
-
-    // Always fetch conversations for the new tab (will fetch page 1 now)
-    fetchConversations();
+  if (activeAssigneeTab.value === selectedTab) {
+    return;
   }
+  resetBulkActions();
+  emitter.emit('clearSearchInput');
+  resetListPaging();
+  activeAssigneeTab.value = selectedTab;
+  trackPageRequest(fetchConversations());
 }
 
 function onBasicFilterChange(value, type) {
@@ -971,11 +1020,7 @@ useEmitter('fetch_conversation_stats', () => {
   if (hasAppliedFiltersOrActiveFolders.value) return;
   store.dispatch('conversationStats/get', conversationFilters.value);
   if (fetchStatsTimer) clearTimeout(fetchStatsTimer);
-  fetchStatsTimer = setTimeout(() => {
-    if (!hasCurrentPageEndReached.value && !hasLoadError.value) {
-      fetchConversations();
-    }
-  }, 2000);
+  fetchStatsTimer = setTimeout(() => loadMoreConversations(), 2000);
 });
 
 onMounted(() => {
@@ -1245,7 +1290,8 @@ watch(chatLists, () => {
           </p>
           <IntersectionObserver
             v-else-if="!hasCurrentPageEndReached && conversationList.length > 0"
-            :options="intersectionObserverOptions"
+            :key="currentPage"
+            :options="prefetchObserverOptions"
             @observed="loadMoreConversations"
           />
         </template>

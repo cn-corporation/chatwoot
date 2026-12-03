@@ -2,9 +2,18 @@ module SupportWorkflowLock
   extend ActiveSupport::Concern
 
   included do
+    class_attribute :support_workflow_locked_reads, instance_accessor: false, default: []
     around_action :with_support_workflow
     rescue_from Retention::Workflow::Conflict do |error|
       render json: { error: error.message }, status: :conflict
+    end
+  end
+
+  class_methods do
+    # Keeps the conversation row lock for the given GET actions: actions that write, or whose response embeds data of the
+    # conversation's workflow sessions that they cannot bound by the workflow epoch the conversation was read with.
+    def lock_support_workflow_reads(*actions)
+      self.support_workflow_locked_reads = support_workflow_locked_reads + actions.map(&:to_s)
     end
   end
 
@@ -21,9 +30,12 @@ module SupportWorkflowLock
   end
 
   # Whether the action runs inside a transaction holding the conversation row lock, with the conversation re-read under the lock.
-  # An action that overrides it to false runs the same checks on the conversation as found, without a lock or transaction.
+  # Every request that is not a GET does. A GET only reads: it runs the same checks on the conversation as found, without a lock or
+  # transaction, and whatever it returns of the conversation's messages is bounded by the workflow epoch the conversation was found
+  # with (MessageFinder, the recent messages, AttachmentFinder), so a retention session started meanwhile cannot leak into it. GET
+  # actions declared with lock_support_workflow_reads keep the lock.
   def lock_support_workflow?
-    true
+    !request.get? || self.class.support_workflow_locked_reads.include?(action_name)
   end
 
   def enter_support_workflow(record)

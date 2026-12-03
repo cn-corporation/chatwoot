@@ -516,6 +516,28 @@ RSpec.describe Conversation do
     end
   end
 
+  describe '#preload_unread_incoming_messages' do
+    let(:conversation) { create(:conversation, agent_last_seen_at: 1.hour.ago) }
+    let!(:message) do
+      create(:message, message_type: :incoming, conversation: conversation, account: conversation.account, inbox: conversation.inbox,
+                       created_at: 1.minute.ago)
+    end
+
+    it 'serves the unread incoming messages and their count from the preload' do
+      conversation.preload_unread_incoming_messages([], 0)
+
+      expect([conversation.unread_incoming_messages, conversation.unread_incoming_messages_count]).to eq([[], 0])
+    end
+
+    it 'is dropped by reload, which queries the unread incoming messages again' do
+      conversation.preload_unread_incoming_messages([], 0)
+
+      conversation.reload
+
+      expect([conversation.unread_incoming_messages, conversation.unread_incoming_messages_count]).to eq([[message], 1])
+    end
+  end
+
   describe '#push_event_data' do
     subject(:push_event_data) { conversation.push_event_data }
 

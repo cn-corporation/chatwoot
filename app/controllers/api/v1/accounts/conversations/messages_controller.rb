@@ -86,13 +86,6 @@ class Api::V1::Accounts::Conversations::MessagesController < Api::V1::Accounts::
     @message_finder ||= MessageFinder.new(@conversation, params)
   end
 
-  # The index takes no conversation row lock. Its support workflow checks run against the conversation as already loaded for the
-  # request, and MessageFinder returns only messages up to that conversation's workflow epoch, so messages of a retention session
-  # started after the conversation was read are left out.
-  def lock_support_workflow?
-    action_name != 'index'
-  end
-
   def permitted_params
     params.permit(:id, :target_language, :status, :external_error, :content, :content_type, content_attributes: {})
   end
