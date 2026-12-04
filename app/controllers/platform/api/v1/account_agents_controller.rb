@@ -22,6 +22,7 @@ class Platform::Api::V1::AccountAgentsController < PlatformController
       display_name: user.display_name,
       email: user.email,
       role: account_user.role,
+      super_admin: user.is_a?(SuperAdmin),
       availability: account_user.availability,
       custom_attributes: user.custom_attributes || {}
     }

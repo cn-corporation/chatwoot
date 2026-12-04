@@ -37,6 +37,7 @@ class Attachment < ApplicationRecord
   belongs_to :account
   belongs_to :message
   has_one_attached :file
+  after_save :store_file_before_commit
   validate :acceptable_file
   validates :external_url, length: { maximum: Limits::URL_LENGTH_LIMIT }
   enum file_type: { :image => 0, :audio => 1, :video => 2, :file => 3, :location => 4, :fallback => 5, :share => 6, :story_mention => 7,
@@ -75,6 +76,15 @@ class Attachment < ApplicationRecord
   end
 
   private
+
+  # Stores a newly assigned file before the save commits. ActiveStorage would upload it in this record's after_commit,
+  # which runs after the message's after_create_commit has already published MESSAGE_CREATED with the blob's URL.
+  # Declared after has_one_attached so the blob row is saved first; taking the pending change out leaves ActiveStorage's
+  # after_commit nothing to upload. Signed blob ids are already stored, so their upload is a no-op.
+  # A rollback leaves the stored file behind without a blob row.
+  def store_file_before_commit
+    attachment_changes.delete('file').try(:upload)
+  end
 
   def metadata_for_file_type
     case file_type.to_sym

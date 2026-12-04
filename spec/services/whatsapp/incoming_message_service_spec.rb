@@ -223,6 +223,29 @@ describe Whatsapp::IncomingMessageService do
         expect(whatsapp_channel.inbox.messages.first.content).to eq('Check out my product!')
         expect(whatsapp_channel.inbox.messages.first.attachments.present?).to be true
       end
+
+      context 'when the message created event is dispatched' do
+        include MessageCreatedStorageHelpers
+
+        it 'has already stored the image' do
+          stub_request(:get, whatsapp_channel.media_url('b1c68f38-8734-4ad3-b4a1-ef0c10d684')).to_return(
+            status: 200,
+            body: File.read('spec/assets/sample.png'),
+            headers: {}
+          )
+          presence = file_presence_on_message_created
+          params = {
+            'contacts' => [{ 'profile' => { 'name' => 'Sojan Jose' }, 'wa_id' => '2423423243' }],
+            'messages' => [{ 'from' => '2423423243', 'id' => 'SDFADSf23sfasdafasdfb',
+                             'image' => { 'id' => 'b1c68f38-8734-4ad3-b4a1-ef0c10d684', 'mime_type' => 'image/png' },
+                             'timestamp' => '1633034394', 'type' => 'image' }]
+          }.with_indifferent_access
+
+          described_class.new(inbox: whatsapp_channel.inbox, params: params).perform
+
+          expect(presence).to eq([true])
+        end
+      end
     end
 
     context 'when valid location message params' do

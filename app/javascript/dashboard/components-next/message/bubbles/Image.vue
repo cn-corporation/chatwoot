@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useTimeoutFn } from '@vueuse/core';
 import { useAlert } from 'dashboard/composables';
 import BaseBubble from './Base.vue';
 import Button from 'next/button/Button.vue';
@@ -20,13 +21,37 @@ const attachment = computed(() => {
   return attachments.value[0];
 });
 
+const RETRY_DELAYS_MS = [500, 1500];
+
 const hasError = ref(false);
 const showGallery = ref(false);
 const isDownloading = ref(false);
+const loadAttempt = ref(0);
+
+const { start: scheduleReload } = useTimeoutFn(
+  () => {
+    loadAttempt.value += 1;
+  },
+  () => RETRY_DELAYS_MS[loadAttempt.value],
+  { immediate: false }
+);
 
 const handleError = () => {
   hasError.value = true;
   emit('error');
+};
+
+/**
+ * Reloads a failed image after each delay in RETRY_DELAYS_MS before showing it as unavailable,
+ * so a transient failure (e.g. a file requested just before it was stored) heals by itself.
+ * The reload remounts the <img> through its key; blob 404s are sent with no-store, so the browser asks again.
+ */
+const handleLoadError = () => {
+  if (loadAttempt.value < RETRY_DELAYS_MS.length) {
+    scheduleReload();
+    return;
+  }
+  handleError();
 };
 
 const downloadAttachment = async () => {
@@ -56,12 +81,13 @@ const downloadAttachment = async () => {
     </div>
     <div v-else class="relative group rounded-lg overflow-hidden">
       <img
+        :key="loadAttempt"
         class="skip-context-menu"
         :src="attachment.dataUrl"
         :width="attachment.width"
         :height="attachment.height"
         @click="onClick"
-        @error="handleError"
+        @error="handleLoadError"
       />
       <div
         class="inset-0 p-2 pointer-events-none absolute bg-gradient-to-tl from-n-slate-12/30 dark:from-n-slate-1/50 via-transparent to-transparent hidden group-hover:flex"

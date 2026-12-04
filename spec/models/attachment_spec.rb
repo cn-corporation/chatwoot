@@ -189,4 +189,55 @@ RSpec.describe Attachment do
       expect(attachment.errors[:file]).to include('size is too big')
     end
   end
+
+  describe 'file storage' do
+    let(:service) { ActiveStorage::Blob.service }
+    let(:image_file) { { io: Rails.root.join('spec/assets/avatar.png').open, filename: 'avatar.png', content_type: 'image/png' } }
+
+    it 'stores a new file before the transaction commits' do
+      attachment = message.attachments.new(account_id: message.account_id, file_type: :image, file: image_file)
+
+      stored = ActiveRecord::Base.transaction do
+        attachment.save!
+        service.exist?(attachment.file.blob.key)
+      end
+
+      expect(stored).to be true
+    end
+
+    it 'stores a file attached to a persisted attachment before the transaction commits' do
+      attachment = message.attachments.create!(account_id: message.account_id, file_type: :image)
+
+      stored = ActiveRecord::Base.transaction do
+        attachment.file.attach(image_file)
+        service.exist?(attachment.file.blob.key)
+      end
+
+      expect(stored).to be true
+    end
+
+    it 'uploads the file only once' do
+      allow(service).to receive(:upload).and_call_original
+
+      message.attachments.create!(account_id: message.account_id, file_type: :image, file: image_file)
+
+      expect(service).to have_received(:upload).once
+    end
+
+    it 'does not upload a direct-upload blob again' do
+      blob = ActiveStorage::Blob.create_and_upload!(**image_file)
+      allow(service).to receive(:upload).and_call_original
+
+      attachment = message.attachments.create!(account_id: message.account_id, file_type: :image, file: blob.signed_id)
+
+      expect(service).not_to have_received(:upload)
+      expect(attachment.reload.file.blob).to eq(blob)
+    end
+
+    it 'analyzes the stored file after commit' do
+      expect do
+        message.attachments.create!(account_id: message.account_id, file_type: :image, file: image_file)
+      end.to have_enqueued_job(ActiveStorage::AnalyzeJob)
+    end
+  end
 end

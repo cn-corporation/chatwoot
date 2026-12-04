@@ -88,6 +88,21 @@ describe Messages::Instagram::MessageBuilder do
       expect(instagram_inbox.messages.count).to eq initial_message_count
     end
 
+    context 'when the message created event is dispatched for a message with a downloaded file' do
+      include MessageCreatedStorageHelpers
+
+      it 'has already stored the file' do
+        stub_request(:get, 'https://www.example.com/test.jpeg').to_return(status: 200, body: File.read('spec/assets/sample.png'), headers: {})
+        messaging = build(:instagram_message_attachment_event).with_indifferent_access[:entry][0]['messaging'][0]
+        create_instagram_contact_for_sender(messaging['sender']['id'], instagram_inbox)
+        presence = file_presence_on_message_created
+
+        described_class.new(messaging, instagram_inbox).perform
+
+        expect(presence).to eq([true])
+      end
+    end
+
     it 'creates message for shared reel' do
       messaging = shared_reel_params[:entry][0]['messaging'][0]
       create_instagram_contact_for_sender(messaging['sender']['id'], instagram_inbox)

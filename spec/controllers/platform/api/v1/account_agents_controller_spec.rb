@@ -60,7 +60,7 @@ RSpec.describe 'Platform Account Agents API', type: :request do
       expect(response).to have_http_status(:ok)
       expect(response.headers['Cache-Control']).to include('no-store')
       expect(json.pluck('id')).to eq([agent.id, admin.id].sort)
-      expect(json).to all(satisfy { |item| item.keys.sort == %w[availability custom_attributes display_name email id name role] })
+      expect(json).to all(satisfy { |item| item.keys.sort == %w[availability custom_attributes display_name email id name role super_admin] })
     end
 
     it 'returns role, availability and custom attributes of an agent' do
@@ -69,7 +69,7 @@ RSpec.describe 'Platform Account Agents API', type: :request do
       item = json.find { |entry| entry['id'] == agent.id }
       expect(item).to eq(
         'id' => agent.id, 'name' => 'Linked Agent', 'display_name' => 'Linky', 'email' => agent.email,
-        'role' => 'agent', 'availability' => 'busy', 'custom_attributes' => { 'pokerdot_operator_id' => 'abc' }
+        'role' => 'agent', 'super_admin' => false, 'availability' => 'busy', 'custom_attributes' => { 'pokerdot_operator_id' => 'abc' }
       )
     end
 
@@ -78,6 +78,16 @@ RSpec.describe 'Platform Account Agents API', type: :request do
 
       item = json.find { |entry| entry['id'] == admin.id }
       expect(item).to include('role' => 'administrator', 'availability' => 'online', 'custom_attributes' => {})
+    end
+
+    it 'flags a SuperAdmin member' do
+      super_admin = create(:super_admin)
+      create(:account_user, account: account, user: super_admin, role: :administrator)
+
+      get path, headers: headers
+
+      expect(json.find { |entry| entry['id'] == super_admin.id }).to include('super_admin' => true)
+      expect(json.find { |entry| entry['id'] == admin.id }).to include('super_admin' => false)
     end
 
     it 'does not return agents of another account' do

@@ -338,6 +338,58 @@ describe Telegram::IncomingMessageService do
       end
     end
 
+    context 'when the message created event is dispatched for a message with a file' do
+      include MessageCreatedStorageHelpers
+
+      let(:photo_params) do
+        {
+          'update_id' => 2_342_342_345_242,
+          'message' => { 'photo' => [{ 'file_id' => 'forwarded-photo', 'file_unique_id' => 'forwarded-photo-unique' }] }.merge(message_params)
+        }.with_indifferent_access
+      end
+
+      it 'has already stored the photo' do
+        allow(telegram_channel.inbox.channel).to receive(:get_telegram_file_path).and_return('https://chatwoot-assets.local/sample.png')
+        presence = file_presence_on_message_created
+
+        described_class.new(inbox: telegram_channel.inbox, params: photo_params).perform
+
+        expect(presence).to eq([true])
+      end
+
+      it 'has already stored the document' do
+        allow(telegram_channel.inbox.channel).to receive(:get_telegram_file_path).and_return('https://chatwoot-assets.local/sample.pdf')
+        presence = file_presence_on_message_created
+        params = {
+          'update_id' => 2_342_342_345_243,
+          'message' => {
+            'document' => { 'file_id' => 'forwarded-document', 'file_name' => 'sample.pdf', 'mime_type' => 'application/pdf' }
+          }.merge(message_params)
+        }.with_indifferent_access
+
+        described_class.new(inbox: telegram_channel.inbox, params: params).perform
+
+        expect(presence).to eq([true])
+      end
+
+      it 'has already stored the photo when the dashboard broadcast is enqueued' do
+        create(:inbox_member, inbox: telegram_channel.inbox, user: create(:user, account: telegram_channel.account, role: :agent))
+        allow(telegram_channel.inbox.channel).to receive(:get_telegram_file_path).and_return('https://chatwoot-assets.local/sample.png')
+        presence = []
+        allow(ActionCableBroadcastJob).to receive(:perform_later).and_wrap_original do |perform_later, tokens, event_name, payload|
+          if event_name == Events::Types::MESSAGE_CREATED
+            blob = Message.find(payload[:id]).attachments.first.file.blob
+            presence << blob.service.exist?(blob.key)
+          end
+          perform_later.call(tokens, event_name, payload)
+        end
+
+        described_class.new(inbox: telegram_channel.inbox, params: photo_params).perform
+
+        expect(presence).to eq([true])
+      end
+    end
+
     context 'when valid location message params' do
       it 'creates appropriate conversations, message and contacts' do
         params = {
