@@ -25,7 +25,8 @@ class Retention::EntryService
   private
 
   def validate_entry!
-    if SupportDeliveryLease.live.exists?(conversation_id: @conversation.id)
+    if SupportDeliveryLease.live.exists?(conversation_id: @conversation.id) ||
+       !Conversations::DeliveryLock.claim_for_transition(@conversation.id)
       raise Retention::Workflow::Conflict, I18n.t('retention.errors.automation_busy')
     end
 

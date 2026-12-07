@@ -34,6 +34,7 @@ class Retention::Workflow
         next session
       end
       raise Conflict, I18n.t('retention.errors.changed') unless @conversation.active_retention_session_id == session.id
+      raise Conflict, I18n.t('retention.errors.delivery_pending') unless Conversations::DeliveryLock.claim_for_transition(@conversation.id)
 
       capture_snapshot!(session, store)
       archive_conversation!(session)

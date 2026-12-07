@@ -32,6 +32,8 @@ class Retention::MessageMutation
 
   private
 
+  # Also claims the conversation's delivery lock (Conversations::DeliveryLock) before any Telegram call, so an edit or
+  # deletion never overlaps a send in this conversation and a send never waits on this row lock to record its result.
   def mutable_message!(message_id, session_id, expected_content)
     authorize!
     session = @conversation.active_retention_session
@@ -39,6 +41,7 @@ class Retention::MessageMutation
 
     message = @conversation.messages.find(message_id)
     raise Conflict, I18n.t('retention.errors.changed') unless mutable?(message, session, expected_content)
+    raise Conflict, I18n.t('retention.errors.sending_in_progress') unless Conversations::DeliveryLock.claim_for_transition(@conversation.id)
 
     message
   end

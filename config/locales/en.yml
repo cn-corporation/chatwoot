@@ -40,6 +40,7 @@ en:
       invalid_request: "Invalid send request. Reload and try again."
       changed: "This session changed. Refresh the conversation before sending again."
       delivery_pending: "Wait for outgoing messages to finish sending before completing the session."
+      sending_in_progress: "A message in this chat is still being sent. Try again in a few seconds."
       message_too_long: "This message is too long to edit."
       telegram_edit: "Telegram rejected this edit. The original message is unchanged."
       telegram_delete: "Telegram rejected this deletion. The original message is unchanged."

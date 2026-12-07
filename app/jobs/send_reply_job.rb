@@ -14,20 +14,35 @@ class SendReplyJob < ApplicationJob
     'Channel::Api' => ::Messages::SendEmailNotificationService
   }.freeze
 
+  TRANSACTIONAL_CHANNELS = %w[Channel::Email Channel::FacebookPage Channel::Instagram].freeze
+
+  # Delivers under the conversation's delivery lock (Conversations::DeliveryLock), never under its row lock. Other jobs
+  # for the conversation wait for the lock; retention entry, completion and retention message edits and deletions only
+  # try it and are refused (409) while a send holds it. So the workflow check and the provider call are atomic with
+  # respect to those transitions and to other deliveries in the conversation: a queued support send cannot escape into a
+  # later workflow, and a job that waited behind a delivery of the same message reloads it, finds its source_id and sends
+  # nothing. A retention send stays deliverable while its session is active, and the session cannot complete mid-send.
   def perform(message_id)
     message = Message.find(message_id)
-    message.conversation.with_lock { deliver(message.reload) }
+    Conversations::DeliveryLock.hold(message.conversation_id) { deliver(message.reload) }
   end
 
   private
 
+  # Most services write the message at most once, after their last provider call, so they run outside any transaction
+  # and neither agents nor the event log wait on their sends. The services of TRANSACTIONAL_CHANNELS write once per part
+  # sent, or inside their own rescue, so they keep one transaction around the send: a raise or interrupt after a write
+  # rolls it back and the retry sends the whole message again, as when every send ran inside the conversation row lock.
   def deliver(message)
-    # A queued support send cannot escape into a later workflow. Retention sends
-    # remain deliverable until acknowledged; completion waits for that acknowledgement.
     return unless deliverable_in_workflow?(message)
 
     channel_name = message.conversation.inbox.channel.class.to_s
+    return send_on_channel(message, channel_name) unless TRANSACTIONAL_CHANNELS.include?(channel_name)
 
+    Message.transaction { send_on_channel(message, channel_name) }
+  end
+
+  def send_on_channel(message, channel_name)
     return send_on_facebook_page(message) if channel_name == 'Channel::FacebookPage'
 
     service_class = CHANNEL_SERVICES[channel_name]
