@@ -1,4 +1,5 @@
 import AssignableAgentsAPI from '../../api/assignableAgents';
+import { assignableAgentsMemo } from '../../helper/ttlMemo';
 
 const state = {
   records: {},
@@ -39,6 +40,20 @@ export const actions = {
       throw new Error(error);
     } finally {
       commit(types.SET_INBOX_ASSIGNABLE_AGENTS_UI_FLAG, { isFetching: false });
+    }
+  },
+  /**
+   * Fetches the assignable agents unless they were loaded within the last 5 minutes.
+   * The memo is marked only when `fetch` replaced the stored records, so failures can be retried.
+   */
+  async fetchCached({ dispatch, state: $state }, inboxIds) {
+    const key = inboxIds.join(',');
+    if (assignableAgentsMemo.isFresh(key)) return;
+    const recordsBefore = $state.records[key];
+    await dispatch('fetch', inboxIds);
+    const recordsAfter = $state.records[key];
+    if (recordsAfter && recordsAfter !== recordsBefore) {
+      assignableAgentsMemo.mark(key);
     }
   },
 };

@@ -3,6 +3,7 @@ import actions, {
   hasMessageFailedWithExternalError,
 } from '../../conversations/actions';
 import types from '../../../mutation-types';
+import { mutations } from '../../conversations';
 const dataToSend = {
   payload: [
     {
@@ -98,7 +99,12 @@ describe('#actions', () => {
         labels: ['support'],
       };
       actions.updateConversation(
-        { commit, rootState: { route: { name: 'home' } }, dispatch },
+        {
+          commit,
+          rootState: { route: { name: 'home' } },
+          dispatch,
+          state: { instantSwitch: false, allConversations: [] },
+        },
         conversation
       );
       expect(commit.mock.calls).toEqual([
@@ -285,7 +291,82 @@ describe('#actions', () => {
         message_type: 1,
         conversation_id: 1,
       };
-      actions.addMessage({ commit }, message);
+      actions.addMessage({ commit, state: { instantSwitch: false } }, message);
+      expect(commit.mock.calls).toEqual([[types.ADD_MESSAGE, message]]);
+    });
+    it('flag on: addMessage adds outgoing attachments', () => {
+      const message = {
+        id: 1,
+        message_type: 1,
+        conversation_id: 1,
+        status: 'sent',
+        attachments: [{ id: 9, message_id: 1 }],
+      };
+      actions.addMessage({ commit, state: { instantSwitch: true } }, message);
+      expect(commit.mock.calls).toEqual([
+        [types.ADD_MESSAGE, message],
+        [types.ADD_CONVERSATION_ATTACHMENTS, message],
+      ]);
+    });
+    it('flag off: only incoming', () => {
+      const message = {
+        id: 1,
+        message_type: 1,
+        conversation_id: 1,
+        status: 'sent',
+        attachments: [{ id: 9, message_id: 1 }],
+      };
+      actions.addMessage({ commit, state: { instantSwitch: false } }, message);
+      expect(commit.mock.calls).toEqual([[types.ADD_MESSAGE, message]]);
+    });
+    it('flag on: an incoming message still sends the incoming mutations once', () => {
+      const message = {
+        id: 1,
+        message_type: 0,
+        conversation_id: 1,
+      };
+      actions.addMessage({ commit, state: { instantSwitch: true } }, message);
+      expect(commit.mock.calls).toEqual([
+        [types.ADD_MESSAGE, message],
+        [
+          types.SET_CONVERSATION_CAN_REPLY,
+          { conversationId: 1, canReply: true },
+        ],
+        [types.ADD_CONVERSATION_ATTACHMENTS, message],
+      ]);
+    });
+  });
+
+  describe('#updateMessage', () => {
+    const deletedMessage = {
+      id: 1,
+      conversation_id: 1,
+      status: 'delivered',
+      content_attributes: { deleted: true },
+    };
+    it('flag on: updateMessage with content_attributes.deleted commits DELETE_CONVERSATION_ATTACHMENTS', () => {
+      actions.updateMessage(
+        { commit, state: { instantSwitch: true } },
+        deletedMessage
+      );
+      expect(commit.mock.calls).toEqual([
+        [types.ADD_MESSAGE, deletedMessage],
+        [types.DELETE_CONVERSATION_ATTACHMENTS, deletedMessage],
+      ]);
+    });
+    it('flag off: it does not', () => {
+      actions.updateMessage(
+        { commit, state: { instantSwitch: false } },
+        deletedMessage
+      );
+      expect(commit.mock.calls).toEqual([[types.ADD_MESSAGE, deletedMessage]]);
+    });
+    it('flag on: an update that is not a delete only adds the message', () => {
+      const message = { id: 1, conversation_id: 1, status: 'read' };
+      actions.updateMessage(
+        { commit, state: { instantSwitch: true } },
+        message
+      );
       expect(commit.mock.calls).toEqual([[types.ADD_MESSAGE, message]]);
     });
   });
@@ -639,6 +720,57 @@ describe('#addMentions', () => {
     ]);
   });
 
+  describe('#fetchPreviousMessages', () => {
+    const request = { conversationId: 1, before: 10 };
+
+    it.each([
+      ['flag off', false],
+      ['flag on', true],
+    ])('%s: resolves true after a page and applies it', async (_, flag) => {
+      axios.get.mockResolvedValue({
+        data: { meta: { labels: [] }, payload: [{ id: 9 }] },
+      });
+
+      const loaded = await actions.fetchPreviousMessages(
+        { commit, state: { instantSwitch: flag } },
+        request
+      );
+
+      expect(loaded).toBe(true);
+      expect(commit.mock.calls).toEqual([
+        [
+          'conversationMetadata/SET_CONVERSATION_METADATA',
+          { id: 1, data: { labels: [] } },
+        ],
+        [
+          types.SET_PREVIOUS_CONVERSATIONS,
+          { id: 1, data: [{ id: 9 }], before: 10 },
+        ],
+      ]);
+    });
+
+    it.each([
+      [
+        'a 409 while a retention session is active',
+        { response: { status: 409 } },
+      ],
+      ['a network error', new Error('Network Error')],
+    ])(
+      'resolves false without throwing after %s, and commits nothing',
+      async (_, error) => {
+        axios.get.mockRejectedValue(error);
+
+        const loaded = await actions.fetchPreviousMessages(
+          { commit, state: { instantSwitch: true } },
+          request
+        );
+
+        expect(loaded).toBe(false);
+        expect(commit).not.toHaveBeenCalled();
+      }
+    );
+  });
+
   describe('#fetchAllAttachments', () => {
     it('fetches all attachments', async () => {
       axios.get.mockResolvedValue({
@@ -669,9 +801,43 @@ describe('#addMentions', () => {
                 thumb_url: '',
               },
             ],
+            failed: false,
           },
         ],
       ]);
+    });
+
+    it('commits an empty list marked as failed when the request fails', async () => {
+      axios.get.mockRejectedValue(new Error('Network Error'));
+      await actions.fetchAllAttachments({ commit }, 1);
+      expect(commit.mock.calls).toEqual([
+        [types.SET_ALL_ATTACHMENTS, { id: 1, data: [], failed: true }],
+      ]);
+    });
+  });
+
+  describe('#fetchAllAttachmentsIfMissing', () => {
+    it('fetchAllAttachmentsIfMissing dispatches when attachmentsLoaded[2] is absent, even if ADD_CONVERSATION_ATTACHMENTS created a partial list', async () => {
+      const state = { attachments: {}, attachmentsLoaded: {} };
+      mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, {
+        id: 205,
+        conversation_id: 2,
+        status: 'sent',
+        attachments: [{ id: 9, message_id: 205 }],
+      });
+      expect(state.attachments[2]).toHaveLength(1);
+
+      await actions.fetchAllAttachmentsIfMissing({ state, dispatch }, 2);
+
+      expect(dispatch.mock.calls).toEqual([['fetchAllAttachments', 2]]);
+    });
+
+    it('… and not when present', async () => {
+      const state = { attachments: { 2: [] }, attachmentsLoaded: { 2: true } };
+
+      await actions.fetchAllAttachmentsIfMissing({ state, dispatch }, 2);
+
+      expect(dispatch).not.toHaveBeenCalled();
     });
   });
 

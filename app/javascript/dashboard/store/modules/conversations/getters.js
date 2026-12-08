@@ -93,6 +93,7 @@ const findConversation = (state, conversationId) => {
 };
 
 const getters = {
+  isInstantSwitchEnabled: _state => _state.instantSwitch,
   getAllConversations: _state => {
     const { allConversations, chatSortFilter: sortKey } = _state;
     return allConversations

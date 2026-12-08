@@ -481,3 +481,108 @@ describe('ChatList cached rows of a revisited list', () => {
     expect(wrapper.text()).toContain('Could not load more conversations');
   });
 });
+
+describe('ChatList idle preload of the top rows (spec B3)', () => {
+  let store;
+  let wrapper;
+  let queued;
+
+  /**
+   * Builds the store with instant switch on or off, and the attachment
+   * markers its list carry-over reads, and records the queueIdlePreload
+   * dispatches instead of running them.
+   */
+  const buildPreloadStore = instantSwitch => {
+    const built = buildStore();
+    built.state.conversations.attachmentsLoaded = {};
+    built.commit(types.SET_INSTANT_SWITCH, instantSwitch);
+    const { dispatch } = built;
+    built.dispatch = (type, payload) => {
+      if (type === 'queueIdlePreload') {
+        queued.push(payload);
+        return Promise.resolve();
+      }
+      return dispatch(type, payload);
+    };
+    return built;
+  };
+
+  beforeEach(() => {
+    ConversationApi.get.mockReset();
+    queued = [];
+  });
+
+  afterEach(() => {
+    wrapper?.unmount();
+  });
+
+  it('flag on: a confirmed first page queues its top unread rows', async () => {
+    store = buildPreloadStore(true);
+    const page = deferred();
+    ConversationApi.get.mockReturnValueOnce(page.promise);
+    wrapper = mountChatList(store);
+    await flushPromises();
+
+    expect(queued).toEqual([]);
+
+    page.resolve(
+      listResponse([
+        conv(1, { unread_count: 2 }),
+        conv(2, { unread_count: 0 }),
+        conv(3, { unread_count: 1 }),
+      ])
+    );
+    await flushPromises();
+
+    expect(shownIds(wrapper)).toEqual([3, 2, 1]);
+    expect(queued).toEqual([[3, 1]]);
+  });
+
+  it('flag on: rows shown from the cache are not queued before a page confirms them', async () => {
+    store = buildPreloadStore(true);
+    ConversationApi.get
+      .mockResolvedValueOnce(
+        listResponse([
+          conv(1, { unread_count: 1 }),
+          conv(2, { unread_count: 1 }),
+        ])
+      )
+      .mockResolvedValueOnce(listResponse([conv(11, { status: 'resolved' })]));
+    wrapper = mountChatList(store);
+    await flushPromises();
+    switchTab(wrapper, 'resolved');
+    await flushPromises();
+
+    expect(queued).toEqual([[2, 1]]);
+
+    const refresh = deferred();
+    ConversationApi.get.mockReturnValueOnce(refresh.promise);
+    switchTab(wrapper, 'unassigned');
+    await flushPromises();
+
+    expect(shownIds(wrapper)).toEqual([2, 1]);
+    expect(queued).toEqual([[2, 1]]);
+
+    refresh.resolve(
+      listResponse([conv(2, { unread_count: 1 }), conv(3, { unread_count: 1 })])
+    );
+    await flushPromises();
+
+    expect(queued).toEqual([
+      [2, 1],
+      [3, 2],
+    ]);
+  });
+
+  it('flag off: a confirmed first page queues nothing', async () => {
+    store = buildPreloadStore(false);
+    ConversationApi.get.mockResolvedValueOnce(
+      listResponse([conv(1, { unread_count: 2 }), conv(3, { unread_count: 1 })])
+    );
+    wrapper = mountChatList(store);
+    await flushPromises();
+
+    expect(shownIds(wrapper)).toEqual([3, 1]);
+    expect(queued).toEqual([]);
+  });
+});

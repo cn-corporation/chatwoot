@@ -140,6 +140,7 @@ class ReconnectService {
   };
 
   onReconnect = async () => {
+    this.store.dispatch('dropOtherThreadWindows');
     await this.store.dispatch('pruneConversationsToCurrentList');
     await this.handleRouteSpecificFetch();
     await this.revalidateCaches();

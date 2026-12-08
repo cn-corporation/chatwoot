@@ -87,6 +87,7 @@ export default {
     ...mapGetters({
       chatList: 'getAllConversations',
       currentChat: 'getSelectedChat',
+      isInstantSwitchEnabled: 'isInstantSwitchEnabled',
     }),
     isMobileView() {
       return this.windowWidth < wootConstants.SMALL_SCREEN_BREAKPOINT;
@@ -196,6 +197,11 @@ export default {
       const chat = this.findConversation();
       if (!chat) {
         this.$store.dispatch('getConversation', this.conversationId);
+        if (this.isInstantSwitchEnabled) {
+          this.$store.dispatch('reconcileThread', {
+            id: Number(this.conversationId),
+          });
+        }
       }
     },
     findConversation() {
@@ -222,7 +228,10 @@ export default {
           })
           .then(() => {
             emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE, { messageId });
-            if (!this.isMobileView) {
+            const needsUISettingsUpdate =
+              this.uiSettings.is_contact_sidebar_open !== true ||
+              this.uiSettings.is_copilot_panel_open !== false;
+            if (!this.isMobileView && needsUISettingsUpdate) {
               this.updateUISettings({
                 is_contact_sidebar_open: true,
                 is_copilot_panel_open: false,

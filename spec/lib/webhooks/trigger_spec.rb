@@ -137,6 +137,23 @@ describe Webhooks::Trigger do
     expect { trigger.execute(url, payload, webhook_type) }.not_to(change { message.reload.status })
   end
 
+  context 'when the webhook url carries header params and the delivery fails' do
+    let(:secret) { 'hook-secret-value' }
+    let(:secret_url) { "https://hooks.example.com/path?token=abc&header_x-api-key=#{secret}" }
+
+    before do
+      allow(Rails.logger).to receive(:warn)
+      allow(RestClient::Request).to receive(:execute).and_raise(RestClient::Exceptions::OpenTimeout)
+    end
+
+    it 'logs the host without the header params or their values' do
+      trigger.execute(secret_url, { hello: :hello }, webhook_type)
+
+      expect(Rails.logger).to have_received(:warn).with(%r{hooks\.example\.com/path}).once
+      expect(Rails.logger).not_to have_received(:warn).with(/header_x-|#{secret}/)
+    end
+  end
+
   context 'when webhook timeout configuration is blank' do
     let(:webhook_timeout) { nil }
 

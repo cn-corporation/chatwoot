@@ -15,6 +15,10 @@ RSpec.describe WebhookJob do
       .on_queue('medium')
   end
 
+  it 'does not log its arguments' do
+    expect(described_class.log_arguments?).to be(false)
+  end
+
   it 'executes perform with default webhook type' do
     expect(Webhooks::Trigger).to receive(:execute).with(url, payload, webhook_type)
     perform_enqueued_jobs { job }

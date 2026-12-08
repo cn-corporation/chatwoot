@@ -51,6 +51,7 @@ export default {
     ...mapGetters({
       currentChat: 'getSelectedChat',
       dashboardApps: 'dashboardApps/getRecords',
+      isInstantSwitchEnabled: 'isInstantSwitchEnabled',
     }),
     isMobileView() {
       return this.windowWidth < wootConstants.SMALL_SCREEN_BREAKPOINT;
@@ -88,18 +89,25 @@ export default {
       immediate: true,
       handler(inboxId) {
         if (inboxId) {
-          this.$store.dispatch('inboxAssignableAgents/fetch', [inboxId]);
+          const action = this.isInstantSwitchEnabled
+            ? 'inboxAssignableAgents/fetchCached'
+            : 'inboxAssignableAgents/fetch';
+          this.$store.dispatch(action, [inboxId]);
           this.getSourceBgColor(inboxId);
         }
       },
     },
     'currentChat.id'() {
-      this.fetchLabels();
+      if (!this.isInstantSwitchEnabled) {
+        this.fetchLabels();
+      }
       this.activeIndex = 0;
     },
   },
   mounted() {
-    this.fetchLabels();
+    if (!this.isInstantSwitchEnabled) {
+      this.fetchLabels();
+    }
     this.$store.dispatch('dashboardApps/get');
   },
   methods: {

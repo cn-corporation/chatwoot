@@ -184,6 +184,25 @@ RSpec.describe 'Conversation Messages API', type: :request do
         expect(response).to have_http_status(:success)
         expect(JSON.parse(response.body, symbolize_names: true)[:meta][:contact][:id]).to eq(conversation.contact_id)
       end
+
+      it 'returns the workflow epoch the messages are bounded by' do
+        conversation.update_columns(workflow_epoch: 3) # rubocop:disable Rails/SkipsModelValidations
+        get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages",
+            headers: agent.create_new_auth_token,
+            as: :json
+
+        expect(response.parsed_body['meta']['workflow_epoch']).to eq(3)
+      end
+
+      it 'returns updated_at in the websocket payload format' do
+        message = create(:message, conversation: conversation, account: account, inbox: conversation.inbox)
+        get "/api/v1/accounts/#{account.id}/conversations/#{conversation.display_id}/messages",
+            headers: agent.create_new_auth_token,
+            as: :json
+
+        json = response.parsed_body['payload'].find { |m| m['id'] == message.id }
+        expect(json['updated_at']).to eq(message.push_event_data.as_json['updated_at'])
+      end
     end
   end
 

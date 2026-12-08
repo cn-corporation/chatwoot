@@ -12,6 +12,21 @@ import {
 import { getConversationListScope } from './helpers';
 import { OPEN_LIST_ROWS } from '../conversationPage';
 import messageReadActions from './actions/messageReadActions';
+import {
+  IDLE_PRELOAD_LIMIT,
+  isReconcileFresh,
+  isWindowInvalidatedBy,
+  isWindowlessRowInvalidatedBy,
+  oldestConfirmedId,
+} from './threadWindow';
+import {
+  getThreadPreloader,
+  isFreshPageNeeded,
+  isReconcileSuperseded,
+  settleReconcileRequest,
+  startReconcileRequest,
+  threadFlight,
+} from './threadCache';
 import * as Sentry from '@sentry/vue';
 
 export const hasMessageFailedWithExternalError = pendingMessage => {
@@ -27,6 +42,51 @@ export const hasMessageFailedWithExternalError = pendingMessage => {
 };
 
 let fetchCountsInFlight = null;
+
+/**
+ * Requests the latest page of a conversation and applies it to the window,
+ * with the labels and metadata from its `meta`. A 409 (retention) drops the
+ * window. After any failure the selected conversation stops showing the
+ * loading spinner (see SETTLE_FAILED_THREAD); the promise never rejects.
+ *
+ * @param {Object} context - commit and dispatch of the action
+ * @param {number} id - conversation id
+ * @param {boolean} fresh - bypass the API client response cache
+ * @returns {Promise<void>}
+ */
+const requestLatestPage = async ({ commit, dispatch }, id, fresh) => {
+  const seq = startReconcileRequest(id);
+  const requestedAt = Date.now();
+  try {
+    const {
+      data: { meta, payload },
+    } = await MessageApi.getLatestMessages(id, { fresh });
+    commit(types.RECONCILE_THREAD, {
+      id,
+      page: payload,
+      epoch: meta.workflow_epoch,
+      reconciledAt: Date.now(),
+      seq,
+      requestedAt,
+    });
+    if (isReconcileSuperseded(id, seq)) return;
+    dispatch('conversationLabels/setConversationLabel', {
+      id,
+      data: meta.labels,
+    });
+    commit(`conversationMetadata/${types.SET_CONVERSATION_METADATA}`, {
+      id,
+      data: meta,
+    });
+  } catch (error) {
+    if (error?.response?.status === 409) {
+      commit(types.DROP_THREAD_WINDOW, id);
+    }
+    commit(types.SETTLE_FAILED_THREAD, id);
+  } finally {
+    settleReconcileRequest(id);
+  }
+};
 let latestListRequest = 0;
 
 /**
@@ -117,7 +177,7 @@ const actions = {
       } = await ConversationApi.get(params);
       if (discardOutdatedListRequest({ commit, rootGetters }, request)) return;
       buildConversationList(
-        { commit, dispatch },
+        { commit, dispatch, state },
         params,
         data,
         filter,
@@ -193,7 +253,7 @@ const actions = {
   },
 
   fetchFilteredConversations: async (
-    { commit, dispatch, rootGetters },
+    { commit, dispatch, state, rootGetters },
     params
   ) => {
     const filter = 'appliedFilters';
@@ -208,7 +268,7 @@ const actions = {
     try {
       const { data } = await ConversationApi.filter(params);
       if (discardOutdatedListRequest({ commit, rootGetters }, request)) return;
-      buildConversationList({ commit, dispatch }, params, data, filter);
+      buildConversationList({ commit, dispatch, state }, params, data, filter);
     } catch (error) {
       if (discardOutdatedListRequest({ commit, rootGetters }, request)) return;
       clearCachedRowsOfFailedList({ commit, rootGetters }, params);
@@ -229,7 +289,17 @@ const actions = {
     commit(types.CLEAR_CURRENT_CHAT_WINDOW);
   },
 
-  fetchPreviousMessages: async ({ commit }, data) => {
+  /**
+   * Loads the messages before `data.before`. With instant switch the page is
+   * applied only while the window still starts there, and an empty page
+   * marks that conversation fully loaded (see SET_PREVIOUS_CONVERSATIONS);
+   * without it an empty page marks the selected conversation. A failed
+   * request, such as a 409 while a retention session is active, changes
+   * nothing and does not reject.
+   *
+   * @returns {Promise<boolean>} whether the request succeeded
+   */
+  fetchPreviousMessages: async ({ commit, state }, data) => {
     try {
       const {
         data: { meta, payload },
@@ -241,22 +311,26 @@ const actions = {
       commit(types.SET_PREVIOUS_CONVERSATIONS, {
         id: data.conversationId,
         data: payload,
+        before: data.before,
       });
-      if (!payload.length) {
+      if (!payload.length && !state.instantSwitch) {
         commit(types.SET_ALL_MESSAGES_LOADED);
       }
+      return true;
     } catch (error) {
-      // Handle error
+      return false;
     }
   },
 
   fetchAllAttachments: async ({ commit }, conversationId) => {
     let attachments = [];
+    let failed = false;
 
     try {
       const { data } = await ConversationApi.getAllAttachments(conversationId);
       attachments = data.payload;
     } catch (error) {
+      failed = true;
       // in case of error, log the error and continue
       Sentry.setContext('Conversation', {
         id: conversationId,
@@ -268,8 +342,18 @@ const actions = {
       commit(types.SET_ALL_ATTACHMENTS, {
         id: conversationId,
         data: attachments,
+        failed,
       });
     }
+  },
+
+  /**
+   * Fetches the conversation's attachments unless a full list was already
+   * loaded. A partial list built from live messages does not count as loaded.
+   */
+  fetchAllAttachmentsIfMissing: async ({ state, dispatch }, conversationId) => {
+    if (state.attachmentsLoaded[conversationId]) return;
+    await dispatch('fetchAllAttachments', conversationId);
   },
 
   syncActiveConversationMessages: async (
@@ -336,7 +420,28 @@ const actions = {
     });
   },
 
-  async setActiveChat({ commit, dispatch }, { data, after }) {
+  async setActiveChat({ commit, dispatch, state }, { data, after }) {
+    if (state.instantSwitch) {
+      const hit = data.dataFetched === true;
+      commit(types.SET_CURRENT_CHAT_WINDOW, data);
+      if (!hit) {
+        commit(types.CLEAR_ALL_MESSAGES_LOADED);
+      }
+      const reconcile = dispatch('reconcileThread', { id: data.id });
+      if (hit && !after && data.windowStale !== true) return;
+      await reconcile;
+      if (!after) return;
+      const chat = state.allConversations.find(c => c.id === data.id);
+      const oldest = chat && oldestConfirmedId(chat.messages);
+      if (oldest !== undefined && Number(after) < oldest) {
+        await dispatch('fetchPreviousMessages', {
+          conversationId: data.id,
+          after,
+          before: oldest,
+        });
+      }
+      return;
+    }
     commit(types.SET_CURRENT_CHAT_WINDOW, data);
     commit(types.CLEAR_ALL_MESSAGES_LOADED);
     if (data.dataFetched === undefined) {
@@ -465,7 +570,7 @@ const actions = {
     }
   },
 
-  addMessage({ commit }, message) {
+  addMessage({ commit, state }, message) {
     commit(types.ADD_MESSAGE, message);
     if (message.message_type === MESSAGE_TYPE.INCOMING) {
       commit(types.SET_CONVERSATION_CAN_REPLY, {
@@ -473,11 +578,19 @@ const actions = {
         canReply: true,
       });
       commit(types.ADD_CONVERSATION_ATTACHMENTS, message);
+    } else if (
+      state.instantSwitch &&
+      message.message_type === MESSAGE_TYPE.OUTGOING
+    ) {
+      commit(types.ADD_CONVERSATION_ATTACHMENTS, message);
     }
   },
 
-  updateMessage({ commit }, message) {
+  updateMessage({ commit, state }, message) {
     commit(types.ADD_MESSAGE, message);
+    if (state.instantSwitch && message.content_attributes?.deleted) {
+      commit(types.DELETE_CONVERSATION_ATTACHMENTS, message);
+    }
   },
 
   editMessage: async function editMessage(
@@ -552,11 +665,22 @@ const actions = {
     }
   },
 
-  updateConversation({ commit, dispatch }, conversation) {
+  updateConversation({ commit, dispatch, state }, conversation) {
     const {
       meta: { sender },
     } = conversation;
+    const chat =
+      state.instantSwitch &&
+      state.allConversations.find(c => c.id === conversation.id);
+    const invalidated =
+      !!chat &&
+      (isWindowInvalidatedBy(chat, conversation) ||
+        isWindowlessRowInvalidatedBy(chat, conversation));
     commit(types.UPDATE_CONVERSATION, conversation);
+    if (invalidated && state.selectedChatId === conversation.id) {
+      dispatch('reconcileThread', { id: conversation.id, force: true });
+      dispatch('fetchAllAttachmentsIfMissing', conversation.id);
+    }
 
     dispatch('conversationLabels/setConversationLabel', {
       id: conversation.id,
@@ -605,6 +729,84 @@ const actions = {
         });
       }
     });
+  },
+
+  /**
+   * Brings a conversation's window up to date with the latest page (spec B2).
+   * Without `force`, a window reconciled in the last 5 s needs no request,
+   * and a request in flight for the conversation is joined. `force` always
+   * sends a new request. Forced requests, and every request after the window
+   * was dropped or invalidated until a page is applied, bypass the API client
+   * caches. The promise never rejects.
+   *
+   * @param {Object} context
+   * @param {Object} payload
+   * @param {number} payload.id - conversation id
+   * @param {boolean} [payload.force]
+   * @returns {Promise<void>}
+   */
+  reconcileThread({ commit, dispatch, state }, { id, force = false }) {
+    const chat = state.allConversations.find(c => c.id === id);
+    if (!force && chat && isReconcileFresh(chat)) return Promise.resolve();
+    if (!force && threadFlight.has(id)) return threadFlight.get(id);
+    const fresh = force || isFreshPageNeeded(id);
+    const flight = requestLatestPage({ commit, dispatch }, id, fresh).finally(
+      () => {
+        if (threadFlight.get(id) === flight) {
+          threadFlight.delete(id);
+        }
+      }
+    );
+    threadFlight.set(id, flight);
+    return flight;
+  },
+
+  /**
+   * Preloads a conversation's window (spec B3) without selecting it or
+   * marking it read. A press (pointerdown) reconciles at once, outside the
+   * preload budget, so the click joins its request. A hover or idle preload
+   * goes through the tab's preloader (see getThreadPreloader), which starts it
+   * only within its concurrency and per-minute budget, and skips a
+   * conversation that is not stored, is selected, has an up-to-date window or
+   * has a request in flight. Does nothing without instant switch.
+   *
+   * @param {Object} context
+   * @param {Object} payload
+   * @param {number} payload.id - conversation id
+   * @param {'press'|'hover'|'idle'} payload.reason
+   */
+  preloadThread({ dispatch, state }, { id, reason }) {
+    if (!state.instantSwitch) return;
+    if (reason === 'press') {
+      dispatch('reconcileThread', { id });
+    } else {
+      getThreadPreloader({ dispatch, state }).request(id);
+    }
+  },
+
+  /**
+   * Replaces the idle preload queue (spec B3c) with the first
+   * IDLE_PRELOAD_LIMIT of `ids`; they are preloaded at idle while the
+   * document is visible, within the preload budget. Does nothing without
+   * instant switch.
+   *
+   * @param {Object} context
+   * @param {number[]} ids - conversation ids, most important first
+   */
+  queueIdlePreload({ dispatch, state }, ids) {
+    if (!state.instantSwitch) return;
+    getThreadPreloader({ dispatch, state }).queueIdle(
+      ids.slice(0, IDLE_PRELOAD_LIMIT)
+    );
+  },
+
+  /**
+   * Drops the windows of every conversation except the selected one after a
+   * websocket gap (spec B7). Does nothing without instant switch.
+   */
+  dropOtherThreadWindows({ commit, state }) {
+    if (!state.instantSwitch) return;
+    commit(types.DROP_OTHER_THREAD_WINDOWS);
   },
 
   setActiveInbox({ commit }, inboxId) {

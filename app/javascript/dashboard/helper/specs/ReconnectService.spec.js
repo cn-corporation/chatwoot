@@ -357,8 +357,32 @@ describe('ReconnectService', () => {
       reconnectService.revalidateCaches = vi.fn();
       await reconnectService.onReconnect();
       expect(order).toEqual([
+        'dropOtherThreadWindows',
         'pruneConversationsToCurrentList',
         'handleRouteSpecificFetch',
+      ]);
+    });
+
+    it('onReconnect dispatches dropOtherThreadWindows before pruneConversationsToCurrentList', async () => {
+      reconnectService.handleRouteSpecificFetch = vi.fn();
+      reconnectService.revalidateCaches = vi.fn();
+      await reconnectService.onReconnect();
+      const actions = storeMock.dispatch.mock.calls.map(([action]) => action);
+      expect(actions.indexOf('dropOtherThreadWindows')).toBe(0);
+      expect(actions.indexOf('dropOtherThreadWindows')).toBeLessThan(
+        actions.indexOf('pruneConversationsToCurrentList')
+      );
+    });
+
+    it('onReconnect dispatches pruneConversationsToCurrentList in the same tick as before', () => {
+      reconnectService.handleRouteSpecificFetch = vi.fn();
+      reconnectService.revalidateCaches = vi.fn();
+
+      reconnectService.onReconnect();
+
+      expect(storeMock.dispatch.mock.calls.map(([action]) => action)).toEqual([
+        'dropOtherThreadWindows',
+        'pruneConversationsToCurrentList',
       ]);
     });
   });

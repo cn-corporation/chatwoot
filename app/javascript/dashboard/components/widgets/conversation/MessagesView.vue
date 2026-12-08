@@ -36,6 +36,12 @@ import { emitter } from 'shared/helpers/mitt';
 import { getTypingUsersText } from '../../../helper/commons';
 import { calculateScrollTop } from './helpers/scrollTopCalculationHelper';
 import { LocalStorage } from 'shared/helpers/localStorage';
+import { afterSwitchPaint } from 'dashboard/helper/afterSwitchPaint';
+import {
+  initialRenderFromId,
+  nextRenderFromId,
+} from 'dashboard/helper/renderCap';
+import { oldestConfirmedId } from 'dashboard/store/modules/conversations/threadWindow';
 import {
   filterDuplicateSourceMessages,
   getReadMessages,
@@ -48,6 +54,9 @@ import { REPLY_POLICY } from 'shared/constants/links';
 import wootConstants from 'dashboard/constants/globals';
 import { LOCAL_STORAGE_KEYS } from 'dashboard/constants/localStorage';
 import { INBOX_TYPES } from 'dashboard/helper/inbox';
+
+const OLDER_PAGE_RETRY_FIRST_MS = 5000;
+const OLDER_PAGE_RETRY_MAX_MS = 60000;
 
 export default {
   components: {
@@ -171,9 +180,11 @@ export default {
       },
       initialLoadComplete: false,
       pendingLinkedCheck: false,
+      olderPageFailedId: null,
       conversationTasks: [],
       taskStatusMap: new Map(),
       suggestionCommentRequest: null,
+      renderFromId: null,
     };
   },
 
@@ -185,6 +196,7 @@ export default {
       currentAccountId: 'getCurrentAccountId',
       conversationFilters: 'getChatListFilters',
       appliedFilters: 'getAppliedConversationFiltersV2',
+      isInstantSwitchEnabled: 'isInstantSwitchEnabled',
     }),
     isAllOperatorsTab() {
       // Check if viewing from all-operators tab (read-only mode for admins)
@@ -248,22 +260,52 @@ export default {
         this.currentChat?.id
       );
     },
-    getMessages() {
+    /**
+     * The selected chat's own messages as the list shows them, without the
+     * messages of linked conversations.
+     */
+    windowMessages() {
       const messages = this.currentChat.messages || [];
       let filteredMessages = messages;
       if (this.isAWhatsAppChannel) {
         filteredMessages = filterDuplicateSourceMessages(messages);
       }
-      filteredMessages = filteredMessages.filter(
+      return filteredMessages.filter(
         m =>
           !m.content_attributes?.bot_system_message ||
           m.content_attributes?.bot_break_message ||
           m.content_attributes?.support_engine_auto_reply
       );
+    },
+    getMessages() {
       if (this.linkedMessages.length > 0) {
-        return [...this.linkedMessages, ...filteredMessages];
+        return [...this.linkedMessages, ...this.windowMessages];
       }
-      return filteredMessages;
+      return this.windowMessages;
+    },
+    /**
+     * Instant switch: true while older loaded messages of the selected chat
+     * are not rendered yet (C2).
+     */
+    isRenderCapped() {
+      return this.isInstantSwitchEnabled && this.renderFromId !== null;
+    },
+    /**
+     * The messages handed to the list. While the render is capped these are
+     * the window messages from `renderFromId` on, by id, so a window that
+     * reconcile replaced with newer messages never renders empty. Messages
+     * without a numeric id and messages pinned to the bottom as uncompleted
+     * tasks are always rendered; linked messages wait for the full render.
+     */
+    renderedMessages() {
+      if (!this.isRenderCapped) return this.getMessages;
+      const pinnedIds = this.uncompletedTaskMessageIds;
+      return this.windowMessages.filter(
+        message =>
+          typeof message.id !== 'number' ||
+          message.id >= this.renderFromId ||
+          pinnedIds.has(message.id)
+      );
     },
     readMessages() {
       return getReadMessages(
@@ -415,8 +457,18 @@ export default {
           m.content_attributes?.task_id || m.content_attributes?.taskId;
         if (tId) loadedTaskIds.add(String(tId));
       });
+      const loadedMessageIds = new Set(
+        this.isInstantSwitchEnabled
+          ? (this.currentChat.messages || []).map(m => m.id)
+          : []
+      );
       return this.normalizedTasks
-        .filter(t => !t.completed && !loadedTaskIds.has(String(t.id)))
+        .filter(
+          t =>
+            !t.completed &&
+            !loadedTaskIds.has(String(t.id)) &&
+            !loadedMessageIds.has(t.messageId)
+        )
         .map(task => ({
           id: task.messageId ?? `pending-task-${task.id}`,
           content: task.message,
@@ -489,9 +541,17 @@ export default {
         return;
       }
       this.taskStatusMap.clear();
-      this.fetchAllAttachmentsFromCurrentChat();
-      this.fetchSuggestions();
-      this.fetchConversationTasks();
+      if (this.isInstantSwitchEnabled) {
+        this.labelSuggestions = [];
+        this.conversationTasks = this.$store.getters[
+          'tasks/getUncompletedTasks'
+        ](newChat.id);
+        this.deferSwitchWork(newChat.id);
+      } else {
+        this.fetchAllAttachmentsFromCurrentChat();
+        this.fetchSuggestions();
+        this.fetchConversationTasks();
+      }
       this.messageSentSinceOpened = false;
       this.newMessagesWhileScrolledUp = 0;
       this.lastTrackedConversationId = newChat.id;
@@ -499,9 +559,14 @@ export default {
       this.lastMessageId =
         messages.length > 0 ? messages[messages.length - 1].id : null;
       this.resetLinkedConversationPagination();
-      this.fetchLinkedSourceChannels();
+      if (this.isInstantSwitchEnabled) {
+        this.startRenderCap();
+      } else {
+        this.fetchLinkedSourceChannels();
+      }
       this.initialLoadComplete = false;
       this.pendingLinkedCheck = false;
+      this.resetOlderPageRetry();
       setTimeout(() => {
         this.initialLoadComplete = true;
         this.checkAndTriggerLinkedLoading();
@@ -562,6 +627,17 @@ export default {
 
       this.lastMessageId = currentLastMessageId;
     },
+    'currentChat.windowReconciledAt'(reconciledAt) {
+      if (
+        !this.isInstantSwitchEnabled ||
+        !reconciledAt ||
+        this.$route.query.messageId ||
+        this.hasUserScrolled
+      ) {
+        return;
+      }
+      this.$nextTick(() => this.scrollToBottom());
+    },
     inboxId: {
       immediate: true,
       handler(inboxId) {
@@ -597,6 +673,13 @@ export default {
 
   created() {
     this.resolveSuggestionComment = null;
+    this.cancelSwitchWork = () => {};
+    this.cancelRenderChunk = () => {};
+    this.olderPageRetryTimer = null;
+    this.olderPageRetryMs = OLDER_PAGE_RETRY_FIRST_MS;
+    if (this.isInstantSwitchEnabled) {
+      this.startRenderCap();
+    }
     this.handleMessageSent = payload => {
       this.messageSentSinceOpened = true;
       this.reportSentMessage(payload);
@@ -615,14 +698,23 @@ export default {
 
   mounted() {
     this.addScrollListener();
-    this.fetchAllAttachmentsFromCurrentChat();
-    this.fetchSuggestions();
-    this.fetchConversationTasks();
+    if (this.isInstantSwitchEnabled) {
+      this.conversationTasks = this.$store.getters['tasks/getUncompletedTasks'](
+        this.currentChat?.id
+      );
+      this.deferSwitchWork(this.currentChat?.id);
+    } else {
+      this.fetchAllAttachmentsFromCurrentChat();
+      this.fetchSuggestions();
+      this.fetchConversationTasks();
+    }
     this.lastTrackedConversationId = this.currentChat?.id;
     const messages = this.getMessages;
     this.lastMessageId =
       messages.length > 0 ? messages[messages.length - 1].id : null;
-    this.fetchLinkedSourceChannels();
+    if (!this.isInstantSwitchEnabled) {
+      this.fetchLinkedSourceChannels();
+    }
     setTimeout(() => {
       this.initialLoadComplete = true;
       this.checkAndTriggerLinkedLoading();
@@ -630,6 +722,9 @@ export default {
   },
 
   unmounted() {
+    this.cancelSwitchWork();
+    this.cancelRenderChunk();
+    clearTimeout(this.olderPageRetryTimer);
     this.removeBusListeners();
     this.removeScrollListener();
   },
@@ -667,8 +762,15 @@ export default {
     },
     async fetchConversationTasks() {
       if (!this.currentChat?.id) return;
+      const conversationId = this.currentChat.id;
       try {
-        const tasks = await ChatwootExtraAPI.getTasks(this.currentChat.id);
+        const tasks = await ChatwootExtraAPI.getTasks(conversationId);
+        if (
+          this.isInstantSwitchEnabled &&
+          this.currentChat?.id !== conversationId
+        ) {
+          return;
+        }
         this.conversationTasks = tasks || [];
       } catch {
         this.conversationTasks = [];
@@ -693,9 +795,17 @@ export default {
         return;
       }
 
-      this.labelSuggestions = await this.fetchLabelSuggestions({
-        conversationId: this.currentChat.id,
+      const conversationId = this.currentChat.id;
+      const labelSuggestions = await this.fetchLabelSuggestions({
+        conversationId,
       });
+      if (
+        this.isInstantSwitchEnabled &&
+        this.currentChat.id !== conversationId
+      ) {
+        return;
+      }
+      this.labelSuggestions = labelSuggestions;
 
       // once the labels are fetched, we need to scroll to bottom
       // but we need to wait for the DOM to be updated
@@ -881,6 +991,69 @@ export default {
     fetchAllAttachmentsFromCurrentChat() {
       this.$store.dispatch('fetchAllAttachments', this.currentChat.id);
     },
+    /**
+     * Instant switch: loads attachments (R3), label suggestions (R17), tasks (R9)
+     * and linked channels (R4) once the switched-to chat has painted. A newer
+     * switch or unmount cancels the pending run; a run for a chat that is no
+     * longer selected does nothing.
+     */
+    deferSwitchWork(conversationId) {
+      this.cancelSwitchWork();
+      this.cancelSwitchWork = afterSwitchPaint(() => {
+        if (this.currentChat.id !== conversationId) return;
+        this.$store.dispatch('fetchAllAttachmentsIfMissing', conversationId);
+        this.fetchSuggestions();
+        this.fetchConversationTasks();
+        this.fetchLinkedSourceChannels();
+      });
+    },
+    /**
+     * Instant switch (C2): caps the first render of the selected chat at its
+     * newest window messages, or at every message from the first unread one
+     * on, and schedules the older ones in idle chunks. A deep link to a
+     * message renders everything. Linked messages never count.
+     */
+    startRenderCap() {
+      this.cancelRenderChunk();
+      const messages = this.windowMessages;
+      const [firstUnread] = getUnreadMessages(
+        messages,
+        this.currentChat.agent_last_seen_at
+      );
+      this.renderFromId = this.$route.query.messageId
+        ? null
+        : initialRenderFromId(messages, firstUnread?.id);
+      if (this.renderFromId !== null) {
+        this.scheduleRenderChunk();
+      }
+    },
+    scheduleRenderChunk() {
+      this.cancelRenderChunk = afterSwitchPaint(() => this.renderOlderChunk());
+    },
+    /**
+     * Renders the next older chunk of loaded messages above the rendered
+     * ones and keeps the visible messages in place, then schedules the next
+     * chunk. Once every loaded message is rendered, older pages and linked
+     * messages may load.
+     */
+    renderOlderChunk() {
+      this.cancelRenderChunk();
+      this.setScrollParams();
+      this.renderFromId = nextRenderFromId(
+        this.windowMessages,
+        this.renderFromId
+      );
+      this.$nextTick(() => {
+        this.conversationPanel.scrollTop =
+          this.scrollTopBeforeLoad +
+          (this.conversationPanel.scrollHeight - this.heightBeforeLoad);
+        if (this.renderFromId === null) {
+          this.checkAndTriggerLinkedLoading();
+        } else {
+          this.scheduleRenderChunk();
+        }
+      });
+    },
     removeBusListeners() {
       emitter.off(BUS_EVENTS.SCROLL_TO_MESSAGE, this.onScrollToMessage);
       emitter.off(BUS_EVENTS.FETCH_LABEL_SUGGESTIONS, this.fetchSuggestions);
@@ -953,6 +1126,7 @@ export default {
     },
 
     async fetchPreviousMessages(scrollTop = 0) {
+      if (this.isRenderCapped) return;
       this.setScrollParams();
       const shouldLoadMoreMessages =
         this.currentChat.dataFetched === true && !this.isLoadingPrevious;
@@ -969,13 +1143,21 @@ export default {
           this.checkAndTriggerLinkedLoading();
           return;
         }
+        if (
+          this.isInstantSwitchEnabled &&
+          this.olderMessagesBefore() === undefined
+        ) {
+          return;
+        }
 
+        const conversationId = this.currentChat.id;
         this.isLoadingPrevious = true;
         try {
-          await this.$store.dispatch('fetchPreviousMessages', {
-            conversationId: this.currentChat.id,
-            before: this.currentChat.messages[0].id,
+          const loaded = await this.$store.dispatch('fetchPreviousMessages', {
+            conversationId,
+            before: this.olderMessagesBefore(),
           });
+          this.noteOlderPageResult(conversationId, loaded);
           const heightDifference =
             this.conversationPanel.scrollHeight - this.heightBeforeLoad;
           this.conversationPanel.scrollTop =
@@ -992,6 +1174,7 @@ export default {
     checkAndTriggerLinkedLoading() {
       if (!this.conversationPanel) return;
       if (this.isLoadingPrevious) return;
+      if (this.isRenderCapped) return;
       if (this.linkedConversationPagination.allMessagesLoaded) return;
 
       if (!this.initialLoadComplete) {
@@ -1032,16 +1215,88 @@ export default {
 
       this.fetchLinkedMessages();
     },
+    /**
+     * Returns the id of the message older messages are requested before.
+     * With instant switch it is the oldest confirmed message of the window:
+     * the first message can be a local resend, or not the lowest id, and the
+     * store drops a page requested before any other id. It is undefined when
+     * the window holds no confirmed message, and then nothing is requested.
+     *
+     * @returns {number|string|undefined}
+     */
+    olderMessagesBefore() {
+      if (!this.isInstantSwitchEnabled) return this.currentChat.messages[0].id;
+      return oldestConfirmedId(this.currentChat.messages);
+    },
+    /**
+     * Records how the last older-page request of the selected conversation
+     * ended; a request for a conversation left meanwhile changes nothing.
+     * After a failure, such as a 409 while a retention session is active or
+     * a network error, older pages stop loading on their own (see
+     * triggerCurrentConversationLoad) until one delayed retry: 5 s after the
+     * first failure, doubling after each further one up to 60 s. A scroll to
+     * the top or reopening the conversation tries at once, and a page that
+     * loads resets the delay.
+     *
+     * @param {number} conversationId
+     * @param {boolean} loaded - whether the request succeeded
+     */
+    noteOlderPageResult(conversationId, loaded) {
+      if (conversationId !== this.currentChat?.id) return;
+      if (loaded) {
+        this.resetOlderPageRetry();
+        return;
+      }
+      this.olderPageFailedId = conversationId;
+      this.scheduleOlderPageRetry(conversationId);
+    },
+    /**
+     * Lets older pages of a conversation whose older page failed load on
+     * their own again after the current retry delay, then doubles the delay
+     * up to OLDER_PAGE_RETRY_MAX_MS. Replaces a retry already scheduled.
+     *
+     * @param {number} conversationId
+     */
+    scheduleOlderPageRetry(conversationId) {
+      clearTimeout(this.olderPageRetryTimer);
+      const delay = this.olderPageRetryMs;
+      this.olderPageRetryMs = Math.min(delay * 2, OLDER_PAGE_RETRY_MAX_MS);
+      this.olderPageRetryTimer = setTimeout(() => {
+        this.olderPageRetryTimer = null;
+        if (this.olderPageFailedId !== conversationId) return;
+        this.olderPageFailedId = null;
+        this.checkAndTriggerLinkedLoading();
+      }, delay);
+    },
+    /**
+     * Forgets an older-page failure: cancels its retry and sets the retry
+     * delay back to OLDER_PAGE_RETRY_FIRST_MS.
+     */
+    resetOlderPageRetry() {
+      clearTimeout(this.olderPageRetryTimer);
+      this.olderPageRetryTimer = null;
+      this.olderPageRetryMs = OLDER_PAGE_RETRY_FIRST_MS;
+      this.olderPageFailedId = null;
+    },
     async triggerCurrentConversationLoad() {
       if (this.isLoadingPrevious || this.listLoadingStatus) return;
       if (!this.currentChat?.messages?.length) return;
+      if (this.olderPageFailedId === this.currentChat.id) return;
+      if (
+        this.isInstantSwitchEnabled &&
+        this.olderMessagesBefore() === undefined
+      ) {
+        return;
+      }
 
+      const conversationId = this.currentChat.id;
       this.isLoadingPrevious = true;
       try {
-        await this.$store.dispatch('fetchPreviousMessages', {
-          conversationId: this.currentChat.id,
-          before: this.currentChat.messages[0].id,
+        const loaded = await this.$store.dispatch('fetchPreviousMessages', {
+          conversationId,
+          before: this.olderMessagesBefore(),
         });
+        this.noteOlderPageResult(conversationId, loaded);
       } catch (error) {
         // Ignore
       } finally {
@@ -1065,6 +1320,10 @@ export default {
         }
       }
       emitter.emit(BUS_EVENTS.ON_MESSAGE_LIST_SCROLL);
+      if (this.isRenderCapped) {
+        if (e.target.scrollTop < 150) this.renderOlderChunk();
+        return;
+      }
       this.fetchPreviousMessages(e.target.scrollTop);
     },
 
@@ -1084,7 +1343,10 @@ export default {
       if (!this.currentChat?.id) return;
       await this.$store.dispatch(
         'linkedSourceChannels/fetchLinkedSourceChannels',
-        { conversationId: this.currentChat.id }
+        {
+          conversationId: this.currentChat.id,
+          cached: this.isInstantSwitchEnabled,
+        }
       );
     },
     resetLinkedConversationPagination() {
@@ -1206,7 +1468,7 @@ export default {
       :first-unread-id="unReadMessages[0]?.id"
       :is-an-email-channel="isAnEmailChannel"
       :inbox-supports-reply-to="inboxSupportsReplyTo"
-      :messages="getMessages"
+      :messages="renderedMessages"
       :uncompleted-task-message-ids="uncompletedTaskMessageIds"
       :pending-task-messages="pendingTaskMessages"
       @retry="handleMessageRetry"

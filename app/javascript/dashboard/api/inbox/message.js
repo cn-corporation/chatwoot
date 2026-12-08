@@ -106,6 +106,24 @@ class MessageApi extends ApiClient {
     }
     return axios.get(`${this.url}/${conversationId}/messages`, { params });
   }
+
+  /**
+   * Requests the latest page of a conversation in id order. `fresh` adds a
+   * cache buster, so the short-lived response cache of the API client cannot
+   * answer with a page from before a change.
+   *
+   * @param {number} conversationId
+   * @param {Object} [options]
+   * @param {boolean} [options.fresh]
+   * @returns {Promise}
+   */
+  getLatestMessages(conversationId, { fresh = false } = {}) {
+    const params = { sort_by_id: 1 };
+    if (fresh) {
+      params.cache_bust = Date.now();
+    }
+    return axios.get(`${this.url}/${conversationId}/messages`, { params });
+  }
 }
 
 export default new MessageApi();

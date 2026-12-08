@@ -41,13 +41,25 @@ export const isOnFoldersView = ({ route: { name: routeName } }) => {
 };
 
 /**
+ * Tells whether the selected conversation's window is marked stale.
+ *
+ * @param {Object} state - conversations module state
+ * @returns {boolean}
+ */
+const isSelectedWindowStale = state =>
+  state.allConversations.find(c => c.id === state.selectedChatId)
+    ?.windowStale === true;
+
+/**
  * Stores a page of the conversation list. The first page replaces the rows of
  * its list (only the rows matched by `replaceScope` when one is given) and
  * records when the list was last refreshed, later pages are merged. A request
  * without a page (the reconnect delta sync) only merges and leaves the paging
- * state untouched.
+ * state untouched. With instant switch, a selected window left stale by the
+ * page is reconciled at once; a reconcile already in flight is joined, and
+ * one that failed is retried.
  *
- * @param {Object} context - commit and dispatch
+ * @param {Object} context - commit and dispatch, and the module state
  * @param {Object} requestPayload - the request params, `page` included
  * @param {Object} responseData - { payload, meta } from the API
  * @param {string} filterType - paging key of the list
@@ -67,6 +79,9 @@ export const buildConversationList = (
     replace: isFirstPage,
     replaceScope,
   });
+  if (context.state?.instantSwitch && isSelectedWindowStale(context.state)) {
+    context.dispatch('reconcileThread', { id: context.state.selectedChatId });
+  }
   context.dispatch('conversationStats/set', metaData);
   context.dispatch(
     'conversationLabels/setBulkConversationLabels',

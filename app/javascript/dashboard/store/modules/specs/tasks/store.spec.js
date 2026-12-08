@@ -173,6 +173,76 @@ describe('tasks store', () => {
     });
   });
 
+  describe('task pinning data', () => {
+    const pinnedTask = (id, messageId) => ({
+      ...apiTask(id, 2, `task ${id}`, '2026-12-04T10:00:00Z'),
+      operatorName: 'Ann',
+      messageId,
+    });
+
+    it('fetchPending keeps operatorName and messageId', async () => {
+      ChatwootExtraAPI.getPendingTasks.mockResolvedValue([
+        pinnedTask('t1', 205),
+        pinnedTask('t2', null),
+      ]);
+      await store.dispatch('tasks/fetchPending');
+      expect(store.state.tasks.uncompletedByConversation[2]).toEqual([
+        {
+          taskId: 't1',
+          text: 'task t1',
+          createdAt: '2026-12-04T10:00:00Z',
+          operatorName: 'Ann',
+          messageId: 205,
+        },
+        {
+          taskId: 't2',
+          text: 'task t2',
+          createdAt: '2026-12-04T10:00:00Z',
+          operatorName: 'Ann',
+          messageId: null,
+        },
+      ]);
+    });
+
+    it('applyTaskCreated keeps them', async () => {
+      await store.dispatch('tasks/applyTaskCreated', pinnedTask('t5', 301));
+      expect(store.getters['tasks/getPendingTask'](2)).toEqual({
+        taskId: 't5',
+        text: 'task t5',
+        createdAt: '2026-12-04T10:00:00Z',
+        operatorName: 'Ann',
+        messageId: 301,
+      });
+    });
+
+    it('getUncompletedTasks maps entries to { id, completed: false, messageId, message, operatorName, createdAt }', async () => {
+      ChatwootExtraAPI.getPendingTasks.mockResolvedValue([
+        pinnedTask('t1', 205),
+        pinnedTask('t2', null),
+      ]);
+      await store.dispatch('tasks/fetchPending');
+      expect(store.getters['tasks/getUncompletedTasks'](2)).toEqual([
+        {
+          id: 't1',
+          completed: false,
+          messageId: 205,
+          message: 'task t1',
+          operatorName: 'Ann',
+          createdAt: '2026-12-04T10:00:00Z',
+        },
+        {
+          id: 't2',
+          completed: false,
+          messageId: null,
+          message: 'task t2',
+          operatorName: 'Ann',
+          createdAt: '2026-12-04T10:00:00Z',
+        },
+      ]);
+      expect(store.getters['tasks/getUncompletedTasks'](99)).toEqual([]);
+    });
+  });
+
   describe('race protection', () => {
     it('discards a stale in-flight fetch that overlaps a completion', async () => {
       let resolveFetch;

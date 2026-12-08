@@ -13,6 +13,7 @@ import BreakOverlay from './components-next/break-overlay/BreakOverlay.vue';
 import { setColorTheme } from './helper/themeHelper';
 import { isOnOnboardingView } from 'v3/helpers/RouteHelper';
 import { useAccount } from 'dashboard/composables/useAccount';
+import { useInstantSwitchFlag } from 'dashboard/composables/useInstantSwitchFlag';
 import { useFontSize } from 'dashboard/composables/useFontSize';
 import ReconnectService from 'dashboard/helper/ReconnectService';
 import { useUISettings } from 'dashboard/composables/useUISettings';
@@ -35,6 +36,7 @@ export default {
     const router = useRouter();
     const store = useStore();
     const { accountId } = useAccount();
+    useInstantSwitchFlag();
     // Use the font size composable (it automatically sets up the watcher)
     const { currentFontSize } = useFontSize();
     const { uiSettings } = useUISettings();

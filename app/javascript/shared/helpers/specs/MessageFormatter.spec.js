@@ -129,4 +129,51 @@ describe('#MessageFormatter', () => {
       );
     });
   });
+
+  describe('markdown instance reuse', () => {
+    it('reuses one markdown instance per linkify mode', () => {
+      expect(new MessageFormatter('a').md).toBe(new MessageFormatter('b').md);
+      expect(new MessageFormatter('a', false, false, false).md).toBe(
+        new MessageFormatter('b', false, false, false).md
+      );
+      expect(new MessageFormatter('a').md).not.toBe(
+        new MessageFormatter('a', false, false, false).md
+      );
+    });
+
+    const FIXTURES = [
+      ['a mention', '[@Pranav](mention://user/1/Pranav)', {}],
+      [
+        'a bare link without linkify',
+        'see https://www.chatwoot.com now',
+        { linkify: false },
+      ],
+      ['a bare link with linkify', 'see https://www.chatwoot.com now', {}],
+      ['a tweet', '@chatwootapp #tag', { isATweet: true, linkify: false }],
+      [
+        'an image with a height',
+        'logo ![](http://chatwoot.com/chatwoot.png?cw_image_height=24px)',
+        {},
+      ],
+      ['headings', '### a \n ## b', { linkify: false }],
+      [
+        'a private note',
+        '@chatwootapp #tag https://www.chatwoot.com',
+        { isATweet: true, isAPrivateNote: true },
+      ],
+      ['three blank lines', 'one\n\n\n\ntwo', { linkify: false }],
+    ];
+
+    it.each(FIXTURES)('renders %s byte-identically', (_name, text, options) => {
+      const {
+        isATweet = false,
+        isAPrivateNote = false,
+        linkify = true,
+      } = options;
+      expect(
+        new MessageFormatter(text, isATweet, isAPrivateNote, linkify)
+          .formattedMessage
+      ).toMatchSnapshot();
+    });
+  });
 });

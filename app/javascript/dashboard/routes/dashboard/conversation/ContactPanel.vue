@@ -1,11 +1,13 @@
 <script setup>
-import { computed, watch, onMounted, ref } from 'vue';
+import { computed, watch, onMounted, onBeforeUnmount, ref } from 'vue';
 import {
   useMapGetter,
   useFunctionGetter,
   useStore,
 } from 'dashboard/composables/store';
 import { useUISettings } from 'dashboard/composables/useUISettings';
+import { afterSwitchPaint } from 'dashboard/helper/afterSwitchPaint';
+import { contactDetailsMemo } from 'dashboard/helper/ttlMemo';
 
 import AccordionItem from 'dashboard/components/Accordion/AccordionItem.vue';
 // import ContactConversations from './ContactConversations.vue';
@@ -70,10 +72,36 @@ const contactGetter = useMapGetter('contacts/getContact');
 const contactId = computed(() => currentChat.value.meta?.sender?.id);
 const contact = computed(() => contactGetter.value(contactId.value));
 
+const isInstantSwitchEnabled = useMapGetter('isInstantSwitchEnabled');
+let cancelPendingContactFetch = null;
+
+const hasFullContactRecord = id => Boolean(contactGetter.value(id).created_at);
+
+/**
+ * Fetches the contact after the next paint. The memo is marked only when
+ * `contacts/show` replaced the stored record with a full one (it swallows errors),
+ * and a memoized contact is skipped only while a full record is still stored.
+ */
+const fetchContactAfterPaint = id => {
+  cancelPendingContactFetch?.();
+  cancelPendingContactFetch = afterSwitchPaint(async () => {
+    if (contactId.value !== id) return;
+    if (contactDetailsMemo.isFresh(id) && hasFullContactRecord(id)) return;
+    const recordBefore = contactGetter.value(id);
+    await store.dispatch('contacts/show', { id });
+    if (contactGetter.value(id) !== recordBefore && hasFullContactRecord(id)) {
+      contactDetailsMemo.mark(id);
+    }
+  });
+};
+
 const getContactDetails = () => {
-  if (contactId.value) {
-    store.dispatch('contacts/show', { id: contactId.value });
+  if (!contactId.value) return;
+  if (isInstantSwitchEnabled.value) {
+    fetchContactAfterPaint(contactId.value);
+    return;
   }
+  store.dispatch('contacts/show', { id: contactId.value });
 };
 
 watch(contactId, (newContactId, prevContactId) => {
@@ -88,6 +116,10 @@ const onDragEnd = () => {
     conversation_sidebar_items_order: conversationSidebarItems.value,
   });
 };
+
+onBeforeUnmount(() => {
+  cancelPendingContactFetch?.();
+});
 
 onMounted(() => {
   conversationSidebarItems.value = conversationSidebarItemsOrder.value;
@@ -114,7 +146,7 @@ onMounted(() => {
         item-key="name"
         class="sidebar-grid gap-3 overflow-x-visible"
         :delay="200"
-        :delay-on-touch-only="true"
+        delay-on-touch-only
         :touch-start-threshold="5"
         @start="dragging = true"
         @end="onDragEnd"

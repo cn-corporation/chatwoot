@@ -27,6 +27,7 @@ const currentChat = useMapGetter('getSelectedChat');
 const conversationById = useMapGetter('getConversationById');
 const uiFlags = useMapGetter('notifications/getUIFlags');
 const meta = useMapGetter('notifications/getMeta');
+const isInstantSwitchEnabled = useMapGetter('isInstantSwitchEnabled');
 
 const inboxId = computed(() => Number(route.params.inboxId));
 const conversationId = computed(() => Number(route.params.id));
@@ -141,6 +142,9 @@ const fetchConversationById = async () => {
   isConversationLoading.value = true;
 
   try {
+    if (isInstantSwitchEnabled.value) {
+      store.dispatch('reconcileThread', { id: conversationId.value });
+    }
     await store.dispatch('getConversation', conversationId.value);
     await setActiveChat();
   } catch {

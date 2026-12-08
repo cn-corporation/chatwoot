@@ -6,6 +6,32 @@ import getters, {
 } from './getters';
 import actions from './actions';
 import { findPendingMessageIndex } from './helpers';
+import {
+  LATEST_PAGE_SIZE,
+  byId,
+  carryWindow,
+  dropWindow,
+  isLocalMessage,
+  isNewerVersion,
+  isWindowInvalidatedBy,
+  isWindowlessRowInvalidatedBy,
+  mergeLatestPage,
+  oldestConfirmedId,
+  placeIncomingMessage,
+  replaceWithPage,
+  trimWindow,
+} from './threadWindow';
+import {
+  bumpReconcileSeq,
+  forgetReconcileState,
+  forgetWindow,
+  isReconcileSuperseded,
+  liveMessageIdsSince,
+  markMessageLive,
+  markReconcileApplied,
+  touchWindow,
+  windowIdsToEvict,
+} from './threadCache';
 import { MESSAGE_STATUS } from 'shared/constants/messages';
 import wootConstants from 'dashboard/constants/globals';
 import { BUS_EVENTS } from '../../../../shared/constants/busEvents';
@@ -69,12 +95,213 @@ const indexLiveConversations = _state =>
 export const MAX_CACHED_CONVERSATIONS = 500;
 
 /**
+ * Forgets a conversation's gallery attachments and the mark that they were
+ * fully loaded, so the next open fetches them again.
+ *
+ * @param {Object} _state - conversations module state
+ * @param {number} id - conversation id
+ */
+const forgetAttachments = (_state, id) => {
+  delete _state.attachments[id];
+  delete _state.attachmentsLoaded[id];
+};
+
+/**
+ * Outdates a conversation's thread: pages requested before are ignored, the
+ * next one is requested fresh, and the gallery attachments are forgotten.
+ *
+ * @param {Object} _state - conversations module state
+ * @param {number} id - conversation id
+ */
+const outdateThread = (_state, id) => {
+  bumpReconcileSeq(id);
+  forgetAttachments(_state, id);
+};
+
+/**
+ * Outdates a conversation's thread and drops its window to `lastMessages`,
+ * or else its last confirmed message, followed by its pending messages. The
+ * window's use is forgotten.
+ *
+ * @param {Object} _state - conversations module state
+ * @param {number} id - conversation id
+ * @param {Array<Object>} [lastMessages] - `messages` of a conversation event
+ */
+const dropThreadWindow = (_state, id, lastMessages) => {
+  outdateThread(_state, id);
+  forgetWindow(id);
+  const chat = _state.allConversations.find(c => c.id === id);
+  if (chat) {
+    Object.assign(chat, dropWindow(chat, lastMessages));
+  }
+};
+
+/**
+ * Evicts the least recently used windows past MAX_THREAD_WINDOWS (spec B1).
+ * Each drops to its last confirmed message and pending messages, and its
+ * gallery attachments, its use and its request bookkeeping are forgotten.
+ *
+ * @param {Object} _state - conversations module state
+ */
+const evictWindows = _state => {
+  const evicted = new Set(
+    windowIdsToEvict(_state.allConversations, _state.selectedChatId)
+  );
+  _state.allConversations.forEach(chat => {
+    if (!evicted.has(chat.id)) return;
+    forgetReconcileState(chat.id, { stale: chat.windowStale === true });
+    Object.assign(chat, dropWindow(chat));
+    forgetAttachments(_state, chat.id);
+    forgetWindow(chat.id);
+  });
+};
+
+/**
+ * Leaves the selected conversation's window (spec B1): it is trimmed to its
+ * newest TRIM_WINDOW_TO confirmed messages and counts as used now. When it
+ * was trimmed, older messages can be loaded again.
+ *
+ * @param {Object} _state - conversations module state
+ */
+const leaveSelectedWindow = _state => {
+  const chat = _state.allConversations.find(
+    c => c.id === _state.selectedChatId
+  );
+  if (!chat) return;
+  const { messages, trimmed } = trimWindow(chat.messages);
+  if (trimmed) {
+    chat.messages = messages;
+    chat.allMessagesLoaded = false;
+  }
+  touchWindow(chat.id);
+};
+
+/**
+ * Returns the fresh copy of a row from a list page, with instant switch (spec
+ * B1). A stored row with a window, and the selected row, keep their window
+ * (see carryWindow); a window that becomes stale outdates the requests made
+ * so far, so the next one asks for a fresh page. Any other stored row is
+ * replaced by the fresh row and its gallery attachments are forgotten.
+ *
+ * @param {Object} _state - conversations module state
+ * @param {Object} fresh - row from a list page
+ * @param {Object} [existing] - stored row with the same id
+ * @returns {Object}
+ */
+const carryRow = (_state, fresh, existing) => {
+  if (!existing) return fresh;
+  if (existing.dataFetched !== true && existing.id !== _state.selectedChatId) {
+    forgetAttachments(_state, existing.id);
+    return fresh;
+  }
+  const row = carryWindow(fresh, existing);
+  if (row.windowStale && !existing.windowStale) {
+    bumpReconcileSeq(existing.id);
+  }
+  return row;
+};
+
+/**
+ * Applies a page of older messages to a window, with instant switch, only
+ * while the window still starts at the message the page was requested
+ * before. After a reconcile replaced the window, or a deselect trimmed it,
+ * the page would leave a gap, so it is dropped; the next scroll asks again.
+ * A page that adds no message (empty, or only local copies of its messages)
+ * marks the conversation's history as fully loaded: the next request would
+ * ask before the same message and get the same page.
+ *
+ * @param {Object} _state - conversations module state
+ * @param {Object} payload
+ * @param {number} payload.id - conversation id
+ * @param {Array<Object>} payload.data - messages older than `before`
+ * @param {number} payload.before - message id the page was requested before
+ */
+const applyPreviousPage = (_state, { id, data, before }) => {
+  const chat = _state.allConversations.find(c => c.id === id);
+  if (!chat || oldestConfirmedId(chat.messages) !== before) return;
+  const existingIds = new Set(chat.messages.map(m => m.id));
+  const added = data.filter(m => !existingIds.has(m.id));
+  if (!added.length) {
+    chat.allMessagesLoaded = true;
+    return;
+  }
+  chat.messages.unshift(...added);
+};
+
+/**
+ * Applies a conversation event that invalidates a window (spec B7). The
+ * selected window stays on screen, marked stale until a forced reconcile
+ * replaces it; any other window is dropped to the event's last messages.
+ * Either way the thread is outdated.
+ *
+ * @param {Object} _state - conversations module state
+ * @param {Object} chat - stored conversation, already updated from the event
+ * @param {Array<Object>} [lastMessages] - `messages` of the event
+ */
+const invalidateWindow = (_state, chat, lastMessages) => {
+  if (chat.id === _state.selectedChatId) {
+    outdateThread(_state, chat.id);
+    chat.windowStale = true;
+  } else {
+    dropThreadWindow(_state, chat.id, lastMessages);
+  }
+};
+
+/**
+ * Tells whether an incoming copy of a confirmed window message is not newer
+ * than the copy in the window, so the window copy is kept.
+ *
+ * @param {Object} existing - window message matched by id or echo id
+ * @param {Object} message - incoming message
+ * @returns {boolean}
+ */
+const isOutdatedCopy = (existing, message) =>
+  existing.id === message.id &&
+  !isLocalMessage(existing) &&
+  !!existing.updated_at &&
+  !isNewerVersion(message, existing);
+
+/**
+ * Removes the local copy of an own message when its confirmed copy is
+ * already in the window, as after a reconcile: the messages index returns
+ * no echo_id, so the echo would match the confirmed copy and leave the local
+ * copy showing as sending.
+ *
+ * @param {Object} chat - stored conversation
+ * @param {Object} message - incoming message
+ */
+const dropEchoedLocalCopy = (chat, message) => {
+  const { echo_id: echoId } = message;
+  if (!echoId || echoId === message.id) return;
+  if (!chat.messages.some(m => m.id === message.id)) return;
+  const localIndex = chat.messages.findIndex(m => m.id === echoId);
+  if (localIndex !== -1) chat.messages.splice(localIndex, 1);
+};
+
+/**
+ * Returns the stored attachments of messages newer than every message of a
+ * full attachment list, i.e. the ones added live while the list was fetched.
+ *
+ * @param {Array<Object>} data - full list from the API
+ * @param {Array<Object>} [stored] - attachments in the store
+ * @returns {Array<Object>}
+ */
+const attachmentsAddedAfter = (data, stored = []) => {
+  const newest = data.reduce(
+    (max, attachment) => Math.max(max, attachment.message_id),
+    -Infinity
+  );
+  return stored.filter(attachment => attachment.message_id > newest);
+};
+
+/**
  * Replaces the stored rows of one conversation list with a fresh first page.
  * Rows outside `replaceScope` stay cached for the other lists, unless there
  * are more than MAX_CACHED_CONVERSATIONS of them; without a scope every row
  * is replaced. The selected conversation is always kept together with its
- * loaded messages. The ids of the rows kept as cache are remembered until a
- * page or a real-time update brings the row again.
+ * loaded messages; with instant switch, so is every window (see carryRow).
+ * The ids of the rows kept as cache are remembered until a page or a
+ * real-time update brings the row again.
  *
  * @param {Object} _state - conversations module state
  * @param {Array} conversationList - fresh first page from the API
@@ -86,6 +313,13 @@ const replaceConversationList = (_state, conversationList, replaceScope) => {
     c => c.id === selectedChatId
   );
   const freshList = conversationList.map(conversation => {
+    if (_state.instantSwitch) {
+      return carryRow(
+        _state,
+        conversation,
+        _state.allConversations.find(c => c.id === conversation.id)
+      );
+    }
     if (!selectedChat || conversation.id !== selectedChatId) {
       return conversation;
     }
@@ -117,11 +351,13 @@ const state = {
   allConversations: [],
   cachedConversationIds: new Set(),
   attachments: {},
+  attachmentsLoaded: {},
   listLoadingStatus: true,
   chatStatusFilter: wootConstants.STATUS_TYPE.OPEN,
   chatSortFilter: wootConstants.SORT_BY_TYPE.PRIORITY_DESC,
   currentInbox: null,
   selectedChatId: null,
+  instantSwitch: false,
   appliedFilters: [],
   contextMenuChatId: null,
   conversationParticipants: [],
@@ -164,6 +400,12 @@ export const mutations = {
         );
         if (indexInCurrentList < 0) {
           newAllConversations.push(conversation);
+        } else if (_state.instantSwitch) {
+          newAllConversations[indexInCurrentList] = carryRow(
+            _state,
+            conversation,
+            newAllConversations[indexInCurrentList]
+          );
         } else if (conversation.id !== _state.selectedChatId) {
           newAllConversations[indexInCurrentList] = conversation;
         } else {
@@ -209,6 +451,9 @@ export const mutations = {
   [types.EMPTY_ALL_CONVERSATION](_state) {
     // Don't clear conversations immediately to avoid flickering
     // They will be replaced when new data arrives
+    if (_state.instantSwitch) {
+      leaveSelectedWindow(_state);
+    }
     _state.selectedChatId = null;
   },
 
@@ -270,10 +515,17 @@ export const mutations = {
     chat.allMessagesLoaded = false;
   },
   [types.CLEAR_CURRENT_CHAT_WINDOW](_state) {
+    if (_state.instantSwitch) {
+      leaveSelectedWindow(_state);
+    }
     _state.selectedChatId = null;
   },
 
-  [types.SET_PREVIOUS_CONVERSATIONS](_state, { id, data }) {
+  [types.SET_PREVIOUS_CONVERSATIONS](_state, { id, data, before }) {
+    if (_state.instantSwitch) {
+      applyPreviousPage(_state, { id, data, before });
+      return;
+    }
     if (data.length) {
       const [chat] = _state.allConversations.filter(c => c.id === id);
       if (!chat) return;
@@ -284,8 +536,18 @@ export const mutations = {
       }
     }
   },
-  [types.SET_ALL_ATTACHMENTS](_state, { id, data }) {
-    _state.attachments[id] = [...data];
+  [types.SET_ALL_ATTACHMENTS](_state, { id, data, failed = false }) {
+    if (_state.instantSwitch) {
+      _state.attachments[id] = [
+        ...data,
+        ...attachmentsAddedAfter(data, _state.attachments[id]),
+      ];
+    } else {
+      _state.attachments[id] = [...data];
+    }
+    if (!failed) {
+      _state.attachmentsLoaded = { ..._state.attachmentsLoaded, [id]: true };
+    }
   },
   [types.SET_MISSING_MESSAGES](_state, { id, data }) {
     const [chat] = _state.allConversations.filter(c => c.id === id);
@@ -295,6 +557,13 @@ export const mutations = {
 
   [types.SET_CURRENT_CHAT_WINDOW](_state, activeChat) {
     if (activeChat) {
+      if (_state.instantSwitch && activeChat.id !== _state.selectedChatId) {
+        leaveSelectedWindow(_state);
+        _state.selectedChatId = activeChat.id;
+        touchWindow(activeChat.id);
+        evictWindows(_state);
+        return;
+      }
       _state.selectedChatId = activeChat.id;
     }
   },
@@ -376,7 +645,7 @@ export const mutations = {
   },
 
   [types.DELETE_CONVERSATION_ATTACHMENTS](_state, message) {
-    if (message.status !== MESSAGE_STATUS.SENT) return;
+    if (!_state.instantSwitch && message.status !== MESSAGE_STATUS.SENT) return;
 
     const { conversation_id: id } = message;
     const existingAttachments = _state.attachments[id] || [];
@@ -395,10 +664,29 @@ export const mutations = {
     });
     if (!chat) return;
 
+    if (_state.instantSwitch) {
+      dropEchoedLocalCopy(chat, message);
+    }
     const pendingMessageIndex = findPendingMessageIndex(chat, message);
     if (pendingMessageIndex !== -1) {
+      if (_state.instantSwitch) {
+        markMessageLive(message.id);
+        if (isOutdatedCopy(chat.messages[pendingMessageIndex], message)) return;
+      }
       chat.messages[pendingMessageIndex] = message;
     } else {
+      if (_state.instantSwitch) {
+        const placement = placeIncomingMessage(chat.messages, message);
+        if (placement.action === 'ignore') return;
+        markMessageLive(message.id);
+        if (placement.action === 'insert') {
+          chat.messages.splice(placement.index, 0, message);
+          if (_state.selectedChatId === conversationId) {
+            emitter.emit(BUS_EVENTS.SCROLL_TO_MESSAGE);
+          }
+          return;
+        }
+      }
       chat.messages.push(message);
       chat.timestamp = message.created_at;
       const {
@@ -452,6 +740,10 @@ export const mutations = {
   },
 
   [types.DELETE_CONVERSATION](_state, conversationId) {
+    if (_state.instantSwitch) {
+      outdateThread(_state, conversationId);
+      forgetWindow(conversationId);
+    }
     _state.allConversations = _state.allConversations.filter(
       c => c.id !== conversationId
     );
@@ -476,6 +768,15 @@ export const mutations = {
 
       const { messages, ...updates } = conversation;
       allConversations[index] = { ...selectedConversation, ...updates };
+      if (_state.instantSwitch) {
+        if (isWindowInvalidatedBy(selectedConversation, conversation)) {
+          invalidateWindow(_state, allConversations[index], messages);
+        } else if (
+          isWindowlessRowInvalidatedBy(selectedConversation, conversation)
+        ) {
+          outdateThread(_state, conversation.id);
+        }
+      }
 
       if (_state.sidebarCountsData.length > 0) {
         const sidebarItem = _state.sidebarCountsData.find(
@@ -581,6 +882,122 @@ export const mutations = {
     if (chat) {
       chat.meta.sender = payload;
     }
+  },
+
+  [types.SET_INSTANT_SWITCH](_state, enabled) {
+    _state.instantSwitch = enabled;
+  },
+
+  /**
+   * Applies the latest page of a conversation to its window (spec B2). A page
+   * requested before the last applied page or the last drop, or one from an
+   * older workflow epoch, is ignored. A window from another epoch, or without
+   * one, is replaced; otherwise the page is merged. Either way the messages
+   * that arrived live while it was requested are kept. Unread state, labels
+   * and the timestamp are left alone.
+   *
+   * @param {Object} _state
+   * @param {Object} payload
+   * @param {number} payload.id - conversation id
+   * @param {Array<Object>} payload.page - latest page
+   * @param {number} payload.epoch - meta.workflow_epoch of the page
+   * @param {number} payload.reconciledAt - ms
+   * @param {number} payload.seq - sequence number of the request
+   * @param {number} payload.requestedAt - ms, when the request started
+   */
+  [types.RECONCILE_THREAD](
+    _state,
+    { id, page, epoch, reconciledAt, seq, requestedAt }
+  ) {
+    const chat = _state.allConversations.find(c => c.id === id);
+    if (!chat) return;
+    if (isReconcileSuperseded(id, seq)) return;
+    if (chat.windowEpoch !== undefined && epoch < chat.windowEpoch) return;
+
+    const latestPage = [...page].sort(byId);
+    const keepIds = liveMessageIdsSince(requestedAt);
+    if (
+      chat.dataFetched === true &&
+      (chat.windowEpoch === undefined || chat.windowEpoch !== epoch)
+    ) {
+      chat.messages = replaceWithPage(chat.messages, latestPage, { keepIds });
+      chat.allMessagesLoaded = false;
+    } else {
+      const { messages, replaced } = mergeLatestPage(
+        chat.messages,
+        latestPage,
+        { keepIds }
+      );
+      chat.messages = messages;
+      if (replaced) {
+        chat.allMessagesLoaded = false;
+      }
+    }
+    if (latestPage.length < LATEST_PAGE_SIZE) {
+      chat.allMessagesLoaded = true;
+    }
+    chat.dataFetched = true;
+    chat.windowEpoch = epoch;
+    chat.windowReconciledAt = reconciledAt;
+    chat.windowStale = false;
+    markReconcileApplied(id, seq);
+    touchWindow(id);
+    evictWindows(_state);
+  },
+
+  /**
+   * Drops a conversation's window to its last confirmed message and pending
+   * messages, for example after a 409 (retention), and outdates its thread.
+   *
+   * @param {Object} _state
+   * @param {number} id - conversation id
+   */
+  [types.DROP_THREAD_WINDOW](_state, id) {
+    dropThreadWindow(_state, id);
+  },
+
+  /**
+   * Ends the loading state of the selected conversation after a latest-page
+   * request for it failed, or a 409 dropped its window: without a window it
+   * counts as fetched, so the pane shows its messages instead of a spinner,
+   * as without instant switch. It is marked stale, so the next open waits
+   * for the page again before scrolling and marking messages read.
+   *
+   * @param {Object} _state
+   * @param {number} id - conversation id
+   */
+  [types.SETTLE_FAILED_THREAD](_state, id) {
+    const chat = _state.allConversations.find(c => c.id === id);
+    if (chat && id === _state.selectedChatId && chat.dataFetched !== true) {
+      chat.dataFetched = true;
+      chat.windowStale = true;
+    }
+  },
+
+  /**
+   * Drops the window of every conversation except the selected one, after a
+   * websocket gap. Pages requested before are outdated for those
+   * conversations, and their window uses are forgotten. Every attachment
+   * list but the selected one is forgotten, and no list counts as fully
+   * loaded any more.
+   *
+   * @param {Object} _state
+   */
+  [types.DROP_OTHER_THREAD_WINDOWS](_state) {
+    const { selectedChatId } = _state;
+    _state.allConversations.forEach(chat => {
+      if (chat.id === selectedChatId) return;
+      bumpReconcileSeq(chat.id);
+      forgetWindow(chat.id);
+      if (chat.dataFetched === true) {
+        Object.assign(chat, dropWindow(chat));
+      }
+    });
+    const selectedAttachments = _state.attachments[selectedChatId];
+    _state.attachments = selectedAttachments
+      ? { [selectedChatId]: selectedAttachments }
+      : {};
+    _state.attachmentsLoaded = {};
   },
 
   [types.SET_ACTIVE_INBOX](_state, inboxId) {

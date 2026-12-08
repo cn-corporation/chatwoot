@@ -17,6 +17,7 @@ import PriorityMark from './PriorityMark.vue';
 import ContextMenu from 'dashboard/components/ui/ContextMenu.vue';
 import { useSourceChannelColors } from 'dashboard/composables/useSourceChannelColors';
 import { useUISettings } from 'dashboard/composables/useUISettings';
+import { useThreadPreload } from 'dashboard/composables/useThreadPreload';
 import {
   format,
   fromUnixTime,
@@ -89,6 +90,11 @@ const currentContact = computed(() => {
 
 const isActiveChat = computed(() => {
   return currentChat.value.id === props.chat.id;
+});
+
+const { onPointerDown, onPointerEnter, onPointerLeave } = useThreadPreload({
+  chatId: () => props.chat.id,
+  isActive: () => isActiveChat.value,
 });
 
 const contactBlockedUntil = computed(() => {
@@ -430,6 +436,9 @@ const onUnblockContact = () => {
       'px-3 border-l-0': !compact,
     }"
     @click="onCardClick"
+    @pointerdown="onPointerDown"
+    @pointerenter="onPointerEnter"
+    @pointerleave="onPointerLeave"
     @contextmenu="openContextMenu($event)"
     @touchstart.passive="onTouchStart"
     @touchmove.passive="onTouchMove"
@@ -526,11 +535,7 @@ const onUnblockContact = () => {
         class="text-sm my-0 mx-2 leading-6 h-6 flex-1 min-w-0 flex items-center gap-1"
         :class="messagePreviewClass"
       >
-        <fluent-icon
-          icon="lock-closed"
-          size="14"
-          class="flex-shrink-0"
-        />
+        <fluent-icon icon="lock-closed" size="14" class="flex-shrink-0" />
         <span class="overflow-hidden text-ellipsis whitespace-nowrap">
           {{ pendingTask.text }}
         </span>

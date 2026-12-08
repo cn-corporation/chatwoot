@@ -384,6 +384,84 @@ describe('#mutations', () => {
       mutations[types.SET_ALL_ATTACHMENTS](state, { id: 1, data });
       expect(state.attachments[1]).toEqual([]);
     });
+    it('SET_ALL_ATTACHMENTS marks attachmentsLoaded; ADD_CONVERSATION_ATTACHMENTS does not', () => {
+      const state = {
+        allConversations: [{ id: 1 }, { id: 2 }],
+        attachments: {},
+        attachmentsLoaded: {},
+      };
+      mutations[types.ADD_CONVERSATION_ATTACHMENTS](state, {
+        id: 205,
+        conversation_id: 2,
+        status: 'sent',
+        attachments: [{ id: 9, message_id: 205 }],
+      });
+      mutations[types.SET_ALL_ATTACHMENTS](state, {
+        id: 1,
+        data: [{ id: 3 }],
+        failed: false,
+      });
+      expect(state.attachmentsLoaded).toEqual({ 1: true });
+    });
+    it('a failed load sets the list but does not mark attachmentsLoaded', () => {
+      const state = {
+        allConversations: [{ id: 1 }],
+        attachments: {},
+        attachmentsLoaded: {},
+      };
+      mutations[types.SET_ALL_ATTACHMENTS](state, {
+        id: 1,
+        data: [],
+        failed: true,
+      });
+      expect(state.attachments[1]).toEqual([]);
+      expect(state.attachmentsLoaded).toEqual({});
+    });
+    it('flag on: an attachment added live during the full fetch survives it', () => {
+      const liveAdded = { id: 9, message_id: 50, file_type: 'image' };
+      const state = {
+        instantSwitch: true,
+        allConversations: [{ id: 1 }],
+        attachments: {
+          1: [{ id: 7, message_id: 10, file_type: 'image' }, liveAdded],
+        },
+        attachmentsLoaded: {},
+      };
+      const data = [
+        { message_id: 10, file_type: 'image' },
+        { message_id: 20, file_type: 'image' },
+      ];
+      mutations[types.SET_ALL_ATTACHMENTS](state, { id: 1, data });
+      expect(state.attachments[1]).toEqual([...data, liveAdded]);
+      expect(state.attachmentsLoaded).toEqual({ 1: true });
+    });
+    it('flag on: a failed full fetch keeps the attachments added live', () => {
+      const liveAdded = { id: 9, message_id: 50, file_type: 'image' };
+      const state = {
+        instantSwitch: true,
+        allConversations: [{ id: 1 }],
+        attachments: { 1: [liveAdded] },
+        attachmentsLoaded: {},
+      };
+      mutations[types.SET_ALL_ATTACHMENTS](state, {
+        id: 1,
+        data: [],
+        failed: true,
+      });
+      expect(state.attachments[1]).toEqual([liveAdded]);
+      expect(state.attachmentsLoaded).toEqual({});
+    });
+    it('flag off: SET_ALL_ATTACHMENTS replaces the list, attachments added live included (today)', () => {
+      const state = {
+        instantSwitch: false,
+        allConversations: [{ id: 1 }],
+        attachments: { 1: [{ id: 9, message_id: 50, file_type: 'image' }] },
+        attachmentsLoaded: {},
+      };
+      const data = [{ message_id: 10, file_type: 'image' }];
+      mutations[types.SET_ALL_ATTACHMENTS](state, { id: 1, data });
+      expect(state.attachments[1]).toEqual(data);
+    });
   });
 
   describe('#ADD_CONVERSATION_ATTACHMENTS', () => {
@@ -494,6 +572,35 @@ describe('#mutations', () => {
 
       mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, message);
       expect(state.attachments[1]).toHaveLength(1);
+    });
+
+    it('flag on: deleting a delivered message removes its attachments', () => {
+      const state = {
+        instantSwitch: true,
+        allConversations: [{ id: 1 }],
+        attachments: {
+          1: [
+            { id: 1, message_id: 1 },
+            { id: 2, message_id: 2 },
+          ],
+        },
+      };
+      const message = { conversation_id: 1, status: 'delivered', id: 1 };
+
+      mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, message);
+      expect(state.attachments[1]).toEqual([{ id: 2, message_id: 2 }]);
+    });
+
+    it('flag off: deleting a delivered message keeps its attachments', () => {
+      const state = {
+        instantSwitch: false,
+        allConversations: [{ id: 1 }],
+        attachments: { 1: [{ id: 1, message_id: 1 }] },
+      };
+      const message = { conversation_id: 1, status: 'delivered', id: 1 };
+
+      mutations[types.DELETE_CONVERSATION_ATTACHMENTS](state, message);
+      expect(state.attachments[1]).toEqual([{ id: 1, message_id: 1 }]);
     });
   });
 

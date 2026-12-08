@@ -54,6 +54,9 @@ const createMarkdownInstance = (linkify = true) => {
     .disable('entity');
 };
 
+const MARKDOWN_LINKIFY = createMarkdownInstance(true);
+const MARKDOWN_PLAIN = createMarkdownInstance(false);
+
 const TWITTER_USERNAME_REGEX = /(^|[^@\w])@(\w{1,15})\b/g;
 const TWITTER_USERNAME_REPLACEMENT = '$1[@$2](http://twitter.com/$2)';
 const TWITTER_HASH_REGEX = /(^|\s)#(\w+)/g;
@@ -70,7 +73,7 @@ class MessageFormatter {
     this.isAPrivateNote = isAPrivateNote;
     this.isATweet = isATweet;
     this.linkify = linkify;
-    this.md = createMarkdownInstance(linkify);
+    this.md = linkify ? MARKDOWN_LINKIFY : MARKDOWN_PLAIN;
   }
 
   formatMessage() {

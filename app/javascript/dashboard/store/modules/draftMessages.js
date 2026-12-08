@@ -17,11 +17,15 @@ export const getters = {
 };
 
 export const actions = {
-  set: async ({ commit }, { key, message }) => {
-    commit(types.SET_DRAFT_MESSAGES, { key, message });
+  set: async ({ commit, state: $state }, { key, message }) => {
+    if (message?.trim()) {
+      commit(types.SET_DRAFT_MESSAGES, { key, message });
+    } else if (key in $state.records) {
+      commit(types.REMOVE_DRAFT_MESSAGES, { key });
+    }
   },
   delete: ({ commit }, { key }) => {
-    commit(types.SET_DRAFT_MESSAGES, { key });
+    commit(types.REMOVE_DRAFT_MESSAGES, { key });
   },
   setReplyEditorMode: ({ commit }, { mode }) => {
     commit(types.SET_REPLY_EDITOR_MODE, { mode });

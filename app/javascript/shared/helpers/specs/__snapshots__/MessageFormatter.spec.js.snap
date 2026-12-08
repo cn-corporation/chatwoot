@@ -1,0 +1,45 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`#MessageFormatter > markdown instance reuse > renders a bare link with linkify byte-identically 1`] = `
+"<p>see <a href="https://www.chatwoot.com" class="link" rel="noreferrer noopener nofollow" target="_blank">https://www.chatwoot.com</a> now</p>
+"
+`;
+
+exports[`#MessageFormatter > markdown instance reuse > renders a bare link without linkify byte-identically 1`] = `
+"<p>see https://www.chatwoot.com now</p>
+"
+`;
+
+exports[`#MessageFormatter > markdown instance reuse > renders a mention byte-identically 1`] = `
+"<p><span class="prosemirror-mention-node">@Pranav</span></p>
+"
+`;
+
+exports[`#MessageFormatter > markdown instance reuse > renders a private note byte-identically 1`] = `
+"<p>@chatwootapp #tag <a href="https://www.chatwoot.com" class="link" rel="noreferrer noopener nofollow" target="_blank">https://www.chatwoot.com</a></p>
+"
+`;
+
+exports[`#MessageFormatter > markdown instance reuse > renders a tweet byte-identically 1`] = `
+"<p><a href="http://twitter.com/chatwootapp" class="link" rel="noreferrer noopener nofollow" target="_blank">@chatwootapp</a> <a href="https://twitter.com/hashtag/tag" class="link" rel="noreferrer noopener nofollow" target="_blank">#tag</a></p>
+"
+`;
+
+exports[`#MessageFormatter > markdown instance reuse > renders an image with a height byte-identically 1`] = `
+"<p>logo <img src="http://chatwoot.com/chatwoot.png?cw_image_height=24px" alt="" style="height: 24px;" /></p>
+"
+`;
+
+exports[`#MessageFormatter > markdown instance reuse > renders headings byte-identically 1`] = `
+"<h3>a</h3>
+<h2>b</h2>
+"
+`;
+
+exports[`#MessageFormatter > markdown instance reuse > renders three blank lines byte-identically 1`] = `
+"<p>one<br />
+​<br />
+​</p>
+<p>two</p>
+"
+`;

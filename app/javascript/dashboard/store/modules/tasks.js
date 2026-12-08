@@ -23,6 +23,17 @@ const getters = {
     const list = $state.uncompletedByConversation[conversationId] || [];
     return list.map(entry => String(entry.taskId));
   },
+  getUncompletedTasks: $state => conversationId => {
+    const list = $state.uncompletedByConversation[conversationId] || [];
+    return list.map(entry => ({
+      id: entry.taskId,
+      completed: false,
+      messageId: entry.messageId,
+      message: entry.text,
+      operatorName: entry.operatorName,
+      createdAt: entry.createdAt,
+    }));
+  },
   getTasksUIFlags: $state => $state.uiFlags,
 };
 
@@ -30,6 +41,8 @@ const toPendingEntry = task => ({
   taskId: task.id,
   text: task.message,
   createdAt: task.createdAt,
+  operatorName: task.operatorName,
+  messageId: task.messageId,
 });
 
 const actions = {

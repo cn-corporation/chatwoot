@@ -19,7 +19,7 @@ class Webhooks::Trigger
     perform_request
   rescue StandardError => e
     handle_error(e)
-    Rails.logger.warn "Exception: Invalid webhook URL #{@original_url} : #{e.message}"
+    Rails.logger.warn "Exception: Invalid webhook URL #{@url} : #{e.message}"
   end
 
   private

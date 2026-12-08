@@ -62,6 +62,7 @@ export default {
       agents: 'agents/getAgents',
       currentChat: 'getSelectedChat',
       getAccount: 'accounts/getAccount',
+      isInstantSwitchEnabled: 'isInstantSwitchEnabled',
     }),
     hiddenContactFields() {
       const accountId = Number(this.$route.params.accountId);
@@ -147,7 +148,7 @@ export default {
   watch: {
     'contact.id': {
       handler(id) {
-        if (!id) return;
+        if (!id || this.isInstantSwitchEnabled) return;
         this.$store.dispatch('contacts/fetchContactableInbox', id);
       },
       immediate: true,

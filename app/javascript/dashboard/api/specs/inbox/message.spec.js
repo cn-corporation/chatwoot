@@ -10,6 +10,7 @@ describe('#ConversationAPI', () => {
     expect(messageAPI).toHaveProperty('update');
     expect(messageAPI).toHaveProperty('delete');
     expect(messageAPI).toHaveProperty('getPreviousMessages');
+    expect(messageAPI).toHaveProperty('getLatestMessages');
   });
 
   describe('API calls', () => {
@@ -42,6 +43,22 @@ describe('#ConversationAPI', () => {
           },
         }
       );
+    });
+
+    it('#getLatestMessages', () => {
+      messageAPI.getLatestMessages(12);
+      expect(axiosMock.get).toHaveBeenCalledWith(
+        '/api/v1/conversations/12/messages',
+        { params: { sort_by_id: 1 } }
+      );
+    });
+
+    it('#getLatestMessages with fresh adds a numeric cache_bust', () => {
+      messageAPI.getLatestMessages(12, { fresh: true });
+      const [url, { params }] = axiosMock.get.mock.calls[0];
+      expect(url).toBe('/api/v1/conversations/12/messages');
+      expect(params.sort_by_id).toBe(1);
+      expect(typeof params.cache_bust).toBe('number');
     });
   });
   describe('#buildCreatePayload', () => {

@@ -13,6 +13,23 @@ const getRequestKey = config => {
 
 const parseErrorCode = error => Promise.reject(error);
 
+/**
+ * Stores a response in the short-lived response cache and drops every entry
+ * that can no longer be served, so the cache holds only the responses of the
+ * last CACHE_DURATION_MS, however many distinct requests are made.
+ *
+ * @param {Map} cache - request key to { response, timestamp }
+ * @param {string} key - request key
+ * @param {Object} response
+ * @param {number} [now] - ms
+ */
+export const cacheResponse = (cache, key, response, now = Date.now()) => {
+  cache.forEach((entry, cachedKey) => {
+    if (now - entry.timestamp >= CACHE_DURATION_MS) cache.delete(cachedKey);
+  });
+  cache.set(key, { response, timestamp: now });
+};
+
 export default axios => {
   const { apiHost = '' } = window.chatwootConfig || {};
   const wootApi = axios.create({ baseURL: `${apiHost}/` });
@@ -55,10 +72,7 @@ export default axios => {
 
       const { requestKey } = response.config;
       if (requestKey) {
-        responseCache.set(requestKey, {
-          response,
-          timestamp: Date.now(),
-        });
+        cacheResponse(responseCache, requestKey, response);
         pendingRequests.delete(requestKey);
       }
 

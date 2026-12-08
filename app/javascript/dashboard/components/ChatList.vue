@@ -41,6 +41,7 @@ import { useUISettings } from 'dashboard/composables/useUISettings';
 import { useAlert } from 'dashboard/composables';
 import { useChatListKeyboardEvents } from 'dashboard/composables/chatlist/useChatListKeyboardEvents';
 import { useChatListPaging } from 'dashboard/composables/chatlist/useChatListPaging';
+import { useIdleThreadPreload } from 'dashboard/composables/useThreadPreload';
 import {
   useBulkActions,
   MAX_BULK_MESSAGE_SELECTIONS,
@@ -550,6 +551,11 @@ const conversationList = computed(() => {
   }
 
   return localConversationList;
+});
+
+useIdleThreadPreload({
+  rows: conversationList,
+  isConfirmed: computed(() => openListRows.value === OPEN_LIST_ROWS.CONFIRMED),
 });
 
 const showEndOfListMessage = computed(() => {
