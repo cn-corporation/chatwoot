@@ -156,6 +156,7 @@ Rails.application.routes.draw do
               resource :direct_uploads, only: [:create]
               resource :draft_messages, only: [:show, :update, :destroy]
               resources :linked_source_channels, only: [:index]
+              resources :bonus_requests, only: [:index, :create]
             end
             member do
               post :mute

@@ -22,6 +22,7 @@ import ShopifyOrdersList from 'dashboard/components/widgets/conversation/Shopify
 import SidebarActionsHeader from 'dashboard/components-next/SidebarActionsHeader.vue';
 import LinearIssuesList from 'dashboard/components/widgets/conversation/linear/IssuesList.vue';
 import LinearSetupCTA from 'dashboard/components/widgets/conversation/linear/LinearSetupCTA.vue';
+import BonusRequests from './bonusRequests/BonusRequests.vue';
 
 const props = defineProps({
   conversationId: {
@@ -61,6 +62,8 @@ const linearIntegration = useFunctionGetter(
 const isLinearIntegrationEnabled = computed(
   () => linearIntegration.value?.enabled || false
 );
+
+const isBonusRequestsEnabled = window.chatwootConfig?.bonusRequestsEnabled;
 
 const store = useStore();
 const currentChat = useMapGetter('getSelectedChat');
@@ -257,6 +260,22 @@ onMounted(() => {
               >
                 <LinearSetupCTA v-if="!isLinearIntegrationEnabled" />
                 <LinearIssuesList v-else :conversation-id="conversationId" />
+              </AccordionItem>
+            </div>
+            <div
+              v-else-if="
+                element.name === 'bonus_requests' && isBonusRequestsEnabled
+              "
+            >
+              <AccordionItem
+                :title="$t('CONVERSATION_SIDEBAR.ACCORDION.BONUS_REQUESTS')"
+                :is-open="isContactSidebarItemOpen('is_bonus_requests_open')"
+                compact
+                @toggle="
+                  value => toggleSidebarUIState('is_bonus_requests_open', value)
+                "
+              >
+                <BonusRequests :conversation-id="conversationId" />
               </AccordionItem>
             </div>
             <div

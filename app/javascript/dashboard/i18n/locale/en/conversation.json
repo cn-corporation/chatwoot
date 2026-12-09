@@ -388,7 +388,53 @@
       "PREVIOUS_CONVERSATION": "Previous Conversations",
       "MACROS": "Macros",
       "LINEAR_ISSUES": "Linked Linear Issues",
-      "SHOPIFY_ORDERS": "Shopify Orders"
+      "SHOPIFY_ORDERS": "Shopify Orders",
+      "BONUS_REQUESTS": "Bonus requests"
+    },
+    "BONUS_REQUESTS": {
+      "PLAYER": "Player {playerId} · Telegram {telegramId}",
+      "NEW": "Request a bonus",
+      "REFRESH": "Refresh",
+      "EMPTY": "No bonus requests for this player yet",
+      "SENT": "Request #{id} sent to the VIP managers",
+      "SENT_DUPLICATE": "Request #{id} had already been sent",
+      "ITEM_TITLE": "#{id} · {time}",
+      "SENT_BY": "Player {playerId} · sent by {name}",
+      "APPROVED_AMOUNT": "Amount: {amount}",
+      "RESOLUTION": "VIP {name}: {comment}",
+      "FORM": {
+        "PLAYER_ID": "ClubGG player ID",
+        "PLAYER_ID_PLACEHOLDER": "1234-5678",
+        "COMMENT": "Comment for the VIP manager",
+        "COMMENT_PLACEHOLDER": "What the player asks for and why",
+        "HINT": "Your name and the Telegram ID of this conversation are added automatically.",
+        "SUBMIT": "Send",
+        "CANCEL": "Cancel"
+      },
+      "STATUS": {
+        "PENDING": "Pending",
+        "APPROVING": "Crediting…",
+        "APPROVED": "Approved",
+        "REJECTED": "Rejected"
+      },
+      "CHIP_STATUS": {
+        "PENDING": "Chips: queued",
+        "IN_PROGRESS": "Chips: queued",
+        "COMPLETED": "Chips credited",
+        "REJECTED": "Crediting refused",
+        "FAILED": "Crediting failed",
+        "OTHER": "Chips: unknown status"
+      },
+      "ERRORS": {
+        "INVALID_PLAYER_ID": "Player ID must look like 1234-5678",
+        "INVALID_COMMENT": "Write a comment of up to 2000 characters",
+        "INVALID_REQUEST_KEY": "Reload the page and try again",
+        "RATE_LIMITED": "Too many bonus requests in a short time. Try again in a few minutes",
+        "NOT_CONFIGURED": "Bonus requests are not set up on this server",
+        "CMS_TIMEOUT": "The back office did not answer in time. Send again: the request will not be duplicated",
+        "CMS_UNAVAILABLE": "The back office is unavailable. Try again later",
+        "GENERIC": "Could not reach bonus requests. Try again"
+      }
     },
     "SHOPIFY": {
       "ORDER_ID": "Order #{id}",

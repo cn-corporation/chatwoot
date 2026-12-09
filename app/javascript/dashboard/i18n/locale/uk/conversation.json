@@ -342,7 +342,53 @@
       "PREVIOUS_CONVERSATION": "Попередні бесіди",
       "MACROS": "Макрос",
       "LINEAR_ISSUES": "Linked Linear Issues",
-      "SHOPIFY_ORDERS": "Shopify Orders"
+      "SHOPIFY_ORDERS": "Shopify Orders",
+      "BONUS_REQUESTS": "Запити на бонус"
+    },
+    "BONUS_REQUESTS": {
+      "PLAYER": "Гравець {playerId} · Telegram {telegramId}",
+      "NEW": "Запросити бонус",
+      "REFRESH": "Оновити",
+      "EMPTY": "Запитів на бонус для цього гравця ще не було",
+      "SENT": "Запит #{id} надіслано VIP-менеджеру",
+      "SENT_DUPLICATE": "Запит #{id} уже було надіслано",
+      "ITEM_TITLE": "#{id} · {time}",
+      "SENT_BY": "Гравець {playerId} · надіслав {name}",
+      "APPROVED_AMOUNT": "Сума: {amount}",
+      "RESOLUTION": "VIP {name}: {comment}",
+      "FORM": {
+        "PLAYER_ID": "ID гравця в ClubGG",
+        "PLAYER_ID_PLACEHOLDER": "1234-5678",
+        "COMMENT": "Коментар для VIP-менеджера",
+        "COMMENT_PLACEHOLDER": "Що просить гравець і чому",
+        "HINT": "Ваше ім'я та Telegram ID цього діалогу додадуться автоматично.",
+        "SUBMIT": "Надіслати",
+        "CANCEL": "Скасувати"
+      },
+      "STATUS": {
+        "PENDING": "Очікує",
+        "APPROVING": "Нараховуємо…",
+        "APPROVED": "Схвалено",
+        "REJECTED": "Відхилено"
+      },
+      "CHIP_STATUS": {
+        "PENDING": "Фішки: у черзі",
+        "IN_PROGRESS": "Фішки: у черзі",
+        "COMPLETED": "Фішки нараховано",
+        "REJECTED": "Нарахування відхилено",
+        "FAILED": "Збій постановки",
+        "OTHER": "Фішки: невідомий статус"
+      },
+      "ERRORS": {
+        "INVALID_PLAYER_ID": "ID гравця має бути у форматі 1234-5678",
+        "INVALID_COMMENT": "Напишіть коментар до 2000 символів",
+        "INVALID_REQUEST_KEY": "Оновіть сторінку і спробуйте ще раз",
+        "RATE_LIMITED": "Забагато запитів на бонус за короткий час. Спробуйте за кілька хвилин",
+        "NOT_CONFIGURED": "Запити на бонус не налаштовані на цьому сервері",
+        "CMS_TIMEOUT": "Бекофіс не відповів вчасно. Надішліть ще раз: дубль не створиться",
+        "CMS_UNAVAILABLE": "Бекофіс недоступний. Спробуйте пізніше",
+        "GENERIC": "Не вдалося звернутися до запитів на бонус. Спробуйте ще раз"
+      }
     },
     "SHOPIFY": {
       "ORDER_ID": "Order #{id}",
