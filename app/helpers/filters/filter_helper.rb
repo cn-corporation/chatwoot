@@ -59,12 +59,14 @@ module Filters::FilterHelper
 
     # Build the attribute expression
     attribute_expression = if data_type == 'text_case_insensitive'
-                             "LOWER(#{table_name}.additional_attributes ->> '#{attribute_key}')"
+                             "LOWER(#{table_name}.additional_attributes ->> ?)"
                            else
-                             "#{table_name}.additional_attributes ->> '#{attribute_key}'"
+                             "#{table_name}.additional_attributes ->> ?"
                            end
 
-    "#{attribute_expression} #{filter_operator_value} #{query_hash[:query_operator]} "
+    ActiveRecord::Base.sanitize_sql_array(
+      ["#{attribute_expression} #{filter_operator_value} #{query_hash[:query_operator]} ", attribute_key]
+    )
   end
 
   def is_contact_attribute?(attribute_key)
@@ -90,15 +92,8 @@ module Filters::FilterHelper
   end
 
   def date_filter(current_filter, query_hash, filter_operator_value)
-    # For equal_to and not_equal_to, cast the column to date and use the operator without appending data_type
-    if %w[equal_to not_equal_to].include?(query_hash[:filter_operator])
-      "(#{filter_config[:table_name]}.#{query_hash[:attribute_key]})::#{current_filter['data_type']} " \
-        "#{filter_operator_value} #{query_hash[:query_operator]}"
-    else
-      # For other operators (is_greater_than, is_less_than, days_before), keep existing behavior
-      "(#{filter_config[:table_name]}.#{query_hash[:attribute_key]})::#{current_filter['data_type']} " \
-        "#{filter_operator_value}#{current_filter['data_type']} #{query_hash[:query_operator]}"
-    end
+    "(#{filter_config[:table_name]}.#{query_hash[:attribute_key]})::#{current_filter['data_type']} " \
+      "#{filter_operator_value} #{query_hash[:query_operator]}"
   end
 
   def text_case_insensitive_filter(query_hash, filter_operator_value)
