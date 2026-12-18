@@ -127,6 +127,8 @@ ENV BUNDLE_FORCE_RUBY_PLATFORM ${BUNDLE_FORCE_RUBY_PLATFORM}
 ARG RAILS_ENV=production
 ENV RAILS_ENV ${RAILS_ENV}
 ENV BUNDLE_PATH="/gems"
+ENV VIPS_BLOCK_UNTRUSTED=1
+ENV MAGICK_CONFIGURE_PATH=/app/config/imagemagick
 
 RUN apk update && apk add --no-cache \
   build-base \
