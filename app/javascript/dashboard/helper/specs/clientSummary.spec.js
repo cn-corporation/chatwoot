@@ -1,4 +1,4 @@
-import { firstDepositText } from '../clientSummary';
+import { firstDepositView } from '../clientSummary';
 
 const deposit = values => ({
   at: '2025-02-25T00:30:00+02:00',
@@ -7,26 +7,31 @@ const deposit = values => ({
   usd: 24.12,
   ...values,
 });
-const textOf = value => firstDepositText(value).replace(/\s/g, ' ');
 
-describe('firstDepositText', () => {
-  it('writes the Kyiv date, the amount and its USD value', () => {
-    expect(textOf(deposit())).toBe('25.02.2025, 1 000 UAH (≈ 24,12 USD)');
+describe('firstDepositView', () => {
+  it('puts the amount first and the Kyiv date with the USD value under it', () => {
+    expect(firstDepositView(deposit())).toEqual({
+      main: '1\u00A0000\u00A0UAH',
+      details: '25.02.2025 · ≈\u00A024,12\u00A0USD',
+    });
   });
 
   it('does not repeat USD for a USD deposit or without a USD value', () => {
-    expect(textOf(deposit({ currency: 'USD', amount: 50.5, usd: 50.5 }))).toBe(
-      '25.02.2025, 50,5 USD'
-    );
-    expect(textOf(deposit({ usd: null }))).toBe('25.02.2025, 1 000 UAH');
+    expect(
+      firstDepositView(deposit({ currency: 'USD', amount: 50.5, usd: 50.5 }))
+    ).toEqual({ main: '50,5\u00A0USD', details: '25.02.2025' });
+    expect(firstDepositView(deposit({ usd: null })).details).toBe('25.02.2025');
   });
 
-  it('keeps only the date when the amount is unknown', () => {
-    expect(textOf(deposit({ amount: null }))).toBe('25.02.2025');
+  it('shows the date alone when the amount is unknown', () => {
+    expect(firstDepositView(deposit({ amount: null }))).toEqual({
+      main: '25.02.2025',
+      details: '',
+    });
   });
 
   it('is empty without a successful deposit', () => {
-    expect(firstDepositText(null)).toBe('');
-    expect(firstDepositText(undefined)).toBe('');
+    expect(firstDepositView(null)).toBeNull();
+    expect(firstDepositView(undefined)).toBeNull();
   });
 });
