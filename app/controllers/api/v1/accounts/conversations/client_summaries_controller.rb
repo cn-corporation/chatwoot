@@ -2,7 +2,7 @@
 # The mono-crm secret stays on this server: the dashboard calls this action with the agent's own session, and the Telegram
 # id and the inbox are taken from the conversation, never from the browser.
 class Api::V1::Accounts::Conversations::ClientSummariesController < Api::V1::Accounts::BaseController
-  include ConversationTelegramUser
+  TELEGRAM_ID_FORMAT = /\A\d{1,19}\z/
 
   before_action :conversation
   before_action :ensure_configured
@@ -22,6 +22,14 @@ class Api::V1::Accounts::Conversations::ClientSummariesController < Api::V1::Acc
 
   def ensure_configured
     render json: { code: 'not_configured' }, status: :service_unavailable unless MonoCrm::ClientSummaryClient.configured?
+  end
+
+  # The Telegram user of the conversation: only the contact inbox's source id of a Telegram inbox. The Telegram id among the
+  # contact's attributes is not used, as agents can edit it and could then look up any player.
+  def telegram_id
+    return unless @conversation.inbox.channel_type == 'Channel::Telegram'
+
+    @conversation.contact_inbox&.source_id.to_s[TELEGRAM_ID_FORMAT]
   end
 
   def find_summary

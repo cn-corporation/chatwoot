@@ -49,6 +49,19 @@ RSpec.describe 'Conversation client summary API', type: :request do
       expect(a_request(:get, endpoint)).not_to have_been_made
     end
 
+    it 'does not trust the Telegram id among the editable contact attributes of another channel' do
+      web_inbox = create(:inbox, account: account)
+      create(:inbox_member, inbox: web_inbox, user: agent)
+      contact.update!(additional_attributes: { 'social_telegram_user_id' => '987654321' })
+      web_conversation = create(:conversation, account: account, inbox: web_inbox, contact: contact)
+
+      get "/api/v1/accounts/#{account.id}/conversations/#{web_conversation.display_id}/client_summary",
+          headers: agent.create_new_auth_token, as: :json
+
+      expect(response.parsed_body).to eq('inviter_id' => nil, 'first_deposit' => nil)
+      expect(a_request(:get, endpoint)).not_to have_been_made
+    end
+
     it 'answers 502 when mono-crm fails' do
       stub_request(:get, endpoint).to_return(status: 503, body: '{}', headers: { 'Content-Type' => 'application/json' })
 
