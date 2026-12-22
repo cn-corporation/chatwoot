@@ -157,6 +157,7 @@ Rails.application.routes.draw do
               resource :draft_messages, only: [:show, :update, :destroy]
               resources :linked_source_channels, only: [:index]
               resources :bonus_requests, only: [:index, :create]
+              resource :client_summary, only: [:show]
             end
             member do
               post :mute

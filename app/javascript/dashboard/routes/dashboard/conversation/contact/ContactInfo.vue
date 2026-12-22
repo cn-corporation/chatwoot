@@ -11,6 +11,7 @@ import ContactMergeModal from 'dashboard/modules/contact/ContactMergeModal.vue';
 import NextButton from 'dashboard/components-next/button/Button.vue';
 import VoiceCallButton from 'dashboard/components-next/Contacts/VoiceCallButton.vue';
 import AdsLogsModal from './AdsLogsModal.vue';
+import ContactClientSummary from './ContactClientSummary.vue';
 
 import {
   isAConversationRoute,
@@ -28,6 +29,7 @@ export default {
     ContactMergeModal,
     VoiceCallButton,
     AdsLogsModal,
+    ContactClientSummary,
   },
   props: {
     contact: {
@@ -46,6 +48,9 @@ export default {
       isAdmin,
       isDevelopmentEnvironment:
         window.chatwootConfig?.environment === 'development',
+      isClientSummaryEnabled: Boolean(
+        window.chatwootConfig?.clientSummaryEnabled
+      ),
     };
   },
   data() {
@@ -400,6 +405,11 @@ export default {
             @click="copyPlayerName"
           />
         </div>
+
+        <ContactClientSummary
+          v-if="isClientSummaryEnabled"
+          :conversation-id="currentChat?.id"
+        />
 
         <!-- Overlay display -->
         <div

@@ -4,12 +4,13 @@
 # controllers it does not include SupportWorkflowLock, whose row lock would be held through the CMS call; nothing here
 # writes to the conversation.
 class Api::V1::Accounts::Conversations::BonusRequestsController < Api::V1::Accounts::BaseController
+  include ConversationTelegramUser
+
   ITEM_FIELDS = %w[
     id player_id status comment sent_by approved_amount chip_task_status resolved_by resolution_comment created_at resolved_at
   ].freeze
   PLAYER_ID_FORMAT = /\A\d{4}-\d{4}\z/
   REQUEST_KEY_FORMAT = /\A[A-Za-z0-9-]{16,64}\z/
-  TELEGRAM_ID_FORMAT = /\A\d{1,19}\z/
   MAX_COMMENT_LENGTH = 2000
   LIST_LIMIT = 20
   CREATE_LIMIT = 20
@@ -50,18 +51,6 @@ class Api::V1::Accounts::Conversations::BonusRequestsController < Api::V1::Accou
 
   def client
     @client ||= MonoCms::BonusRequestsClient.new
-  end
-
-  # The Telegram user of the conversation: the contact inbox's source id in a Telegram inbox, which agents cannot edit.
-  def telegram_id
-    return @telegram_id if defined?(@telegram_id)
-
-    source = if @conversation.inbox.channel_type == 'Channel::Telegram'
-               @conversation.contact_inbox&.source_id
-             else
-               @conversation.contact&.additional_attributes&.dig('social_telegram_user_id')
-             end
-    @telegram_id = TELEGRAM_ID_FORMAT.match?(source.to_s) ? source.to_i : nil
   end
 
   # The ClubGG id of the contact: chatwoot-extra renames enriched contacts to it, the poker contact form keeps it in
